@@ -15,6 +15,7 @@ Tier A+ additions (F21-F25):
 from __future__ import annotations
 
 import math
+import shlex
 from typing import Optional
 
 from models.enums import AudioEffect, AudioQuality
@@ -138,6 +139,7 @@ class AudioEffectsProcessor:
         remaster_filter:  Optional[str]     = None,  # Gen 5.0 Clarity & Sub-Harmonic Remaster
         loudnorm_filter:  Optional[str]     = None,  # Gen 5.0 Multi-Profile EBU R128 Loudnorm
         gapless:          bool              = False, # Gen 5.0 Gapless low-latency buffering
+        http_headers:     Optional[dict]    = None,  # Matching User-Agent / HTTP headers from yt-dlp
     ) -> dict:
         """
         Return a dict with keys `before_options` and `options` suitable for
@@ -158,6 +160,27 @@ class AudioEffectsProcessor:
             "-probesize", probesize,
             "-analyzeduration", "0",
         ]
+        # Forward yt-dlp's matching User-Agent & HTTP headers to FFmpeg so
+        # YouTube CDN (e.g. ANDROID_VR / MWEB / TV signed URLs) does not reject
+        # FFmpeg's default Lavf User-Agent with HTTP 403 Forbidden.
+        if isinstance(http_headers, dict) and http_headers:
+            ua = http_headers.get("User-Agent") or http_headers.get("user-agent")
+            if isinstance(ua, str) and ua.strip():
+                safe_ua = ua.replace("\r", "").replace("\n", "").strip()
+                before_opts += ["-user_agent", shlex.quote(safe_ua)]
+            extra_hdrs: list[str] = []
+            for k, v in http_headers.items():
+                if not isinstance(k, str) or not isinstance(v, str):
+                    continue
+                if k.lower() in ("user-agent", "accept-encoding"):
+                    continue
+                sk = k.replace("\r", "").replace("\n", "").strip()
+                sv = v.replace("\r", "").replace("\n", "").strip()
+                if sk and sv:
+                    extra_hdrs.append(f"{sk}: {sv}")
+            if extra_hdrs:
+                hdr_blob = "\r\n".join(extra_hdrs) + "\r\n"
+                before_opts += ["-headers", shlex.quote(hdr_blob)]
         if seek_sec > 0:
             before_opts += ["-ss", str(int(seek_sec))]
 

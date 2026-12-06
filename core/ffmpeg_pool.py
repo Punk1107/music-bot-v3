@@ -215,7 +215,7 @@ class FFmpegWarmPool:
             src = discord.FFmpegPCMAudio(
                 "anullsrc=channel_layout=stereo:sample_rate=48000",
                 before_options="-f lavfi",
-                options="-vn -ar 48000 -ac 2 -f s16le",
+                options="-vn",
             )
             return src
         except Exception:

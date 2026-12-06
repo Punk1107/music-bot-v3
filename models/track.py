@@ -35,8 +35,9 @@ class Track:
     is_favorite: bool = False
 
     # Predictive pre-fetch cache (not serialised to DB)
-    stream_url_cache:   Optional[str]   = field(default=None, repr=False)
-    stream_url_expires: Optional[float] = field(default=None, repr=False)
+    stream_url_cache:   Optional[str]            = field(default=None, repr=False)
+    stream_url_expires: Optional[float]          = field(default=None, repr=False)
+    http_headers:       Optional[dict[str, str]] = field(default=None, repr=False)
 
     # ── Serialisation ─────────────────────────────────────────────────────────
 
