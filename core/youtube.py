@@ -90,13 +90,13 @@ _SAFE_AUDIO_FORMAT: str = (
 )
 
 # Resolve cookies first so we pick compatible YouTube player clients.
-# Note: 'android' client skips when cookies are set; 'mweb' & 'tv' & 'web_safari'
-# work cleanly with cookies and Deno/Node EJS challenge solving.
+# Avoid 'android_vr' as primary because googlevideo.com frequently returns
+# HTTP 403 Forbidden on direct FFmpeg requests for ANDROID_VR signed URLs.
 _resolved_cookie = resolve_cookie_file()
 _DEFAULT_CLIENTS = (
-    ["mweb", "tv", "web_safari"]
+    ["tv", "web_safari", "mweb", "default"]
     if _resolved_cookie
-    else ["tv", "android_vr", "web_safari"]
+    else ["web_safari", "tv", "default"]
 )
 
 _SHOW_YTDL_WARNINGS: bool = getattr(config, "FFMPEG_LOG_ERRORS", False)
@@ -248,13 +248,12 @@ class YouTubeExtractor:
             "retries": 1,
             "socket_timeout": 8,
         }
-        # If cookies were set and primary failed, try cookie-less android_vr/tv_simply
-        # (handles rotated/expired cookies without stalling 3x in a row).
+        # If cookies were set and primary failed, try cookie-less web_safari/tv_simply/ios
         if "cookiefile" in fb_opts:
             fb_opts.pop("cookiefile", None)
-            fb_clients = ["tv_simply", "android_vr"]
+            fb_clients = ["web_safari", "tv_simply", "ios"]
         else:
-            fb_clients = ["tv", "web_safari"]
+            fb_clients = ["ios", "tv_simply", "web"]
 
         yt_args = {**copy.deepcopy(opts.get("extractor_args", {})), "youtube": {"player_client": fb_clients}}
         if config.YTDL_PO_TOKEN:
@@ -393,12 +392,16 @@ class YouTubeExtractor:
                 and f.get("ext") != "mhtml"
                 and not cls._is_webpage_url(f["url"])
             ]
-            # Prefer pure audio-only streams (vcodec is none)
+            # Prefer pure audio-only streams (vcodec is none), and deprioritize
+            # c=ANDROID_VR URLs which often return HTTP 403 when fetched by FFmpeg.
             audio_only = [
                 f for f in audio_formats
                 if f.get("vcodec") in (None, "none")
             ]
             candidates = audio_only or audio_formats
+            non_vr = [f for f in candidates if "c=ANDROID_VR" not in f.get("url", "")]
+            if non_vr:
+                candidates = non_vr
             if candidates:
                 best = max(candidates, key=lambda f: (f.get("abr") or f.get("tbr") or 0))
                 stream = best.get("url")
