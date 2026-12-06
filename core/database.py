@@ -640,14 +640,12 @@ class DatabaseManager:
                     self._pool_min, self._pool_max, self._migration_mode,
                 )
             except Exception as exc:
-                is_render_localhost = (
-                    getattr(config, "_IS_RENDER_ENV", False)
-                    and str(self._host).strip().lower() in ("", "127.0.0.1", "localhost", "::1")
-                )
-                if self._migration_mode == "dual_write" or is_render_localhost:
+                is_local_mysql = str(self._host).strip().lower() in ("", "127.0.0.1", "localhost", "::1")
+                strict_mysql = getattr(config, "DB_STRICT_MYSQL", False)
+                if self._migration_mode == "dual_write" or (is_local_mysql and not strict_mysql):
                     logger.warning(
-                        "⚠️ MySQL init failed (%s) — automatically falling back to sqlite_fallback.",
-                        exc,
+                        "⚠️ MySQL at %s:%d unreachable (%s) — automatically falling back to sqlite_fallback.",
+                        self._host, self._port, exc,
                     )
                     self._migration_mode = "sqlite_fallback"
                 else:
