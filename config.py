@@ -62,7 +62,11 @@ DB_DEADLOCK_RETRIES: int = int(os.getenv("DB_DEADLOCK_RETRIES", "3"))
 #   "mysql"           — Primary MySQL 8.0+ mode (Phase 1+ target state)
 #   "dual_write"      — Zero-Downtime mode: writes to both MySQL & SQLite concurrently
 #   "sqlite_fallback" — Emergency Rollback mode: reads & writes from legacy SQLite
-DB_MIGRATION_MODE: str = os.getenv("DB_MIGRATION_MODE", "mysql").strip().lower()
+# On Render (RENDER=true) without an external DB_HOST, default automatically to sqlite_fallback
+# so startup never fails trying to reach 127.0.0.1:3306.
+_IS_RENDER_ENV: bool = os.getenv("RENDER", "").strip().lower() in ("1", "true", "yes")
+_DEFAULT_DB_MODE: str = "sqlite_fallback" if (_IS_RENDER_ENV and not os.getenv("DB_HOST")) else "mysql"
+DB_MIGRATION_MODE: str = os.getenv("DB_MIGRATION_MODE", _DEFAULT_DB_MODE).strip().lower()
 
 # Legacy SQLite file path (used by migration script, dual_write, and sqlite_fallback)
 DATABASE_PATH: str = os.getenv("DATABASE_PATH", "data/musicbot.db")
@@ -139,15 +143,14 @@ YTDL_COOKIES_B64: str = os.getenv("YTDL_COOKIES_B64", "")
 YTDL_PO_TOKEN: str = os.getenv("YTDL_PO_TOKEN", "")
 
 # ── FFmpeg Runtime Controls (Render Free 0.1 vCPU friendly) ──────────────────
-_IS_RENDER: bool = os.getenv("RENDER", "").strip().lower() in ("1", "true", "yes")
-FFMPEG_POOL_SIZE: int = max(0, int(os.getenv("FFMPEG_POOL_SIZE", "0" if _IS_RENDER else "2")))
-FFMPEG_LOG_ERRORS: bool = os.getenv("FFMPEG_LOG_ERRORS", "true" if _IS_RENDER else "false").strip().lower() == "true"
+FFMPEG_POOL_SIZE: int = max(0, int(os.getenv("FFMPEG_POOL_SIZE", "0" if _IS_RENDER_ENV else "2")))
+FFMPEG_LOG_ERRORS: bool = os.getenv("FFMPEG_LOG_ERRORS", "true" if _IS_RENDER_ENV else "false").strip().lower() == "true"
 
 # ── Extraction concurrency ─────────────────────────────────────────────────────
-EXTRACT_CONCURRENCY: int = int(os.getenv("EXTRACT_CONCURRENCY", "3"))
+EXTRACT_CONCURRENCY: int = int(os.getenv("EXTRACT_CONCURRENCY", "1" if _IS_RENDER_ENV else "3"))
 
 # ── Playlist extraction concurrency (Perf-1) ──────────────────────────────────
-PLAYLIST_EXTRACT_CONCURRENCY: int = int(os.getenv("PLAYLIST_EXTRACT_CONCURRENCY", "2"))
+PLAYLIST_EXTRACT_CONCURRENCY: int = int(os.getenv("PLAYLIST_EXTRACT_CONCURRENCY", "1" if _IS_RENDER_ENV else "2"))
 
 # ── Color extraction concurrency ──────────────────────────────────────────────
 COLOR_EXTRACT_CONCURRENCY: int = int(os.getenv("COLOR_EXTRACT_CONCURRENCY", "3"))
