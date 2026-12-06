@@ -109,7 +109,7 @@ DEV_LOG_CHANNEL_IDS: list[int] = [
 # Backward-compat alias: first channel in the list (or None)
 DEV_LOG_CHANNEL_ID: int | None = DEV_LOG_CHANNEL_IDS[0] if DEV_LOG_CHANNEL_IDS else None
 DEV_LOG_RATE_LIMIT_SECS: float = float(os.getenv("DEV_LOG_RATE_LIMIT_SECS", "60.0"))
-WS_LATENCY_WARN_MS: float = float(os.getenv("WS_LATENCY_WARN_MS", "250.0"))
+WS_LATENCY_WARN_MS: float = float(os.getenv("WS_LATENCY_WARN_MS", "400.0" if _IS_RENDER_ENV else "250.0"))
 
 # ── Auto-resume on startup ────────────────────────────────────────────────────
 AUTO_RESUME: bool = os.getenv("AUTO_RESUME", "false").lower() == "true"

@@ -76,19 +76,41 @@ def resolve_cookie_file() -> Optional[str]:
 
 # ── yt-dlp option presets ─────────────────────────────────────────────────────
 
+_YTDL_CACHE_DIR = Path("data") / "ytdl_cache"
+try:
+    _YTDL_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    _YTDL_CACHEDIR_OPT: str | bool = str(_YTDL_CACHE_DIR)
+except OSError:
+    _YTDL_CACHEDIR_OPT = False
+
+# Ensure format selector always falls back to any playable audio/combined stream
+_raw_fmt = (config.YTDL_AUDIO_FORMAT or "bestaudio/best").strip()
+_SAFE_AUDIO_FORMAT: str = (
+    _raw_fmt if ("/best" in _raw_fmt or _raw_fmt == "best") else f"{_raw_fmt}/bestaudio*/best"
+)
+
+# Resolve cookies first so we pick compatible YouTube player clients.
+# Note: 'android' client skips when cookies are set; 'tv' & 'web_safari' & 'default'
+# work cleanly with cookies and return playable HLS/DASH audio even on datacenter IPs.
+_resolved_cookie = resolve_cookie_file()
+_DEFAULT_CLIENTS = (
+    ["tv", "web_safari", "default"]
+    if _resolved_cookie
+    else ["tv", "web_safari", "android", "default"]
+)
+
 _COMMON_OPTS: dict = {
     "js_runtimes":       {"node": {}},
     "remote_components": ["ejs:github"],
     "extractor_args": {
         "youtube": {
-            "player_client": ["android", "mweb", "web"],
+            "player_client": _DEFAULT_CLIENTS,
         }
     },
 }
 
 # Inject cookiefile & PO-Token into _COMMON_OPTS *before* building preset dicts
 # so shallow copies (_META_OPTS, _STREAM_OPTS, _PLAYLIST_OPTS) inherit them!
-_resolved_cookie = resolve_cookie_file()
 if _resolved_cookie:
     _COMMON_OPTS["cookiefile"] = _resolved_cookie
     logger.info("yt-dlp: cookiefile loaded from '%s'", _resolved_cookie)
@@ -102,7 +124,7 @@ if config.YTDL_PO_TOKEN:
 
 _META_OPTS: dict = {
     **_COMMON_OPTS,
-    "format":             config.YTDL_AUDIO_FORMAT,
+    "format":             _SAFE_AUDIO_FORMAT,
     "quiet":              True,
     "no_warnings":        True,
     "ignoreerrors":       True,
@@ -112,7 +134,7 @@ _META_OPTS: dict = {
     "noplaylist":         True,
     "extract_flat":       True,
     "geo_bypass":         True,
-    "cachedir":           False,
+    "cachedir":           _YTDL_CACHEDIR_OPT,
     "retries":            config.YTDL_RETRIES,
     "socket_timeout":     10,
     "skip_download":      True,
@@ -120,25 +142,24 @@ _META_OPTS: dict = {
 
 _STREAM_OPTS: dict = {
     **_COMMON_OPTS,
-    "format":                        config.YTDL_AUDIO_FORMAT,
-    "quiet":                         True,
-    "no_warnings":                   True,
-    "ignoreerrors":                  False,
-    "nocheckcertificate":            True,
-    "source_address":                "0.0.0.0",
-    "noplaylist":                    True,
-    "extract_flat":                  False,
-    "geo_bypass":                    True,
-    "cachedir":                      False,
-    "retries":                       2,
-    "socket_timeout":                10,
-    "skip_download":                 True,
-    "youtube_include_dash_manifest": False,
+    "format":             _SAFE_AUDIO_FORMAT,
+    "quiet":              True,
+    "no_warnings":        True,
+    "ignoreerrors":       False,
+    "nocheckcertificate": True,
+    "source_address":     "0.0.0.0",
+    "noplaylist":         True,
+    "extract_flat":       False,
+    "geo_bypass":         True,
+    "cachedir":           _YTDL_CACHEDIR_OPT,
+    "retries":            2,
+    "socket_timeout":     10,
+    "skip_download":      True,
 }
 
 _PLAYLIST_OPTS: dict = {
     **_COMMON_OPTS,
-    "format":             config.YTDL_AUDIO_FORMAT,
+    "format":             _SAFE_AUDIO_FORMAT,
     "quiet":              True,
     "no_warnings":        True,
     "ignoreerrors":       True,
@@ -147,7 +168,7 @@ _PLAYLIST_OPTS: dict = {
     "noplaylist":         False,
     "extract_flat":       "in_playlist",
     "geo_bypass":         True,
-    "cachedir":           False,
+    "cachedir":           _YTDL_CACHEDIR_OPT,
     "retries":            config.YTDL_RETRIES,
     "socket_timeout":     20,
     "skip_download":      True,
@@ -199,7 +220,50 @@ class YouTubeExtractor:
     @staticmethod
     def _run_ytdl(opts: dict, query: str) -> dict | None:
         with yt_dlp.YoutubeDL(opts) as ydl:
-            return ydl.extract_info(query, download=False)
+            try:
+                info = ydl.extract_info(query, download=False)
+                if info is not None:
+                    return info
+            except Exception as exc:
+                err_text = str(exc)
+                if "Requested format is not available" not in err_text:
+                    raise
+                logger.warning("yt-dlp primary format unavailable for %r — retrying fallback clients", query[:60])
+
+        # Fallback: when primary client/format returns None (ignoreerrors=True) or
+        # "Requested format is not available" (common on datacenter IPs / rotated cookies),
+        # retry with permissive format selector and alternative YouTube clients.
+        if opts.get("extract_flat"):
+            return None
+
+        fallback_attempts: list[dict] = []
+        base_fb = {**opts, "format": "bestaudio*/best/best", "ignoreerrors": False}
+        yt_args_1 = {**copy.deepcopy(opts.get("extractor_args", {})), "youtube": {"player_client": ["tv", "web_safari", "ios", "mweb"]}}
+        if config.YTDL_PO_TOKEN:
+            yt_args_1["youtube"]["po_token"] = [config.YTDL_PO_TOKEN]
+        fallback_attempts.append({**base_fb, "extractor_args": yt_args_1})
+
+        # Second fallback without cookiefile in case cookies were rotated/invalidated by YouTube
+        if "cookiefile" in base_fb:
+            no_cookie_fb = {k: v for k, v in base_fb.items() if k != "cookiefile"}
+            yt_args_2 = {**copy.deepcopy(opts.get("extractor_args", {})), "youtube": {"player_client": ["tv_simply", "tv", "android_vr", "ios"]}}
+            no_cookie_fb["extractor_args"] = yt_args_2
+            fallback_attempts.append(no_cookie_fb)
+
+        last_err: Exception | None = None
+        for fb_opts in fallback_attempts:
+            try:
+                with yt_dlp.YoutubeDL(fb_opts) as ydl_fb:
+                    info = ydl_fb.extract_info(query, download=False)
+                    if info is not None:
+                        return info
+            except Exception as fb_exc:
+                last_err = fb_exc
+                logger.debug("yt-dlp fallback attempt failed for %r: %s", query[:60], fb_exc)
+
+        if not opts.get("ignoreerrors") and last_err is not None:
+            raise last_err
+        return None
 
     async def _extract(
         self,
