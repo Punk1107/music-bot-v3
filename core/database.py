@@ -640,9 +640,13 @@ class DatabaseManager:
                     self._pool_min, self._pool_max, self._migration_mode,
                 )
             except Exception as exc:
-                if self._migration_mode == "dual_write":
-                    logger.error(
-                        "⚠️ MySQL init failed in dual_write mode (%s); falling back to sqlite_fallback.",
+                is_render_localhost = (
+                    getattr(config, "_IS_RENDER_ENV", False)
+                    and str(self._host).strip().lower() in ("", "127.0.0.1", "localhost", "::1")
+                )
+                if self._migration_mode == "dual_write" or is_render_localhost:
+                    logger.warning(
+                        "⚠️ MySQL init failed (%s) — automatically falling back to sqlite_fallback.",
                         exc,
                     )
                     self._migration_mode = "sqlite_fallback"
