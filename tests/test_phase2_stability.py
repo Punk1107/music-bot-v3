@@ -2997,6 +2997,31 @@ class TestPhase5ServerAutomationAndGovernance:
             assert kwargs["stderr"] is sys.stderr
             assert "-loglevel error" in kwargs["before_options"]
 
+        # 6. _run_ytdl retries fallback clients when primary returns "Requested format is not available"
+        call_count = {"n": 0}
+        class _FakeYDL:
+            def __init__(self, opts):
+                self.opts = opts
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                return False
+            def extract_info(self, q, download=False):
+                call_count["n"] += 1
+                if call_count["n"] == 1:
+                    raise Exception("ERROR: [youtube] YPOJvuV7uKc: Requested format is not available.")
+                return {"id": "YPOJvuV7uKc", "title": "Recovered Track", "url": "https://cdn.example/audio.m4a"}
+
+        with patch("core.youtube.yt_dlp.YoutubeDL", _FakeYDL):
+            res = yt_mod.YouTubeExtractor._run_ytdl(
+                {"extract_flat": False, "ignoreerrors": False, "cookiefile": str(cookie_file)},
+                "https://youtu.be/YPOJvuV7uKc",
+            )
+            assert res is not None
+            assert res["title"] == "Recovered Track"
+            assert call_count["n"] == 2
+
+
 
 
 
