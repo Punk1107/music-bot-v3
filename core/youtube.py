@@ -357,22 +357,41 @@ class YouTubeExtractor:
             view_count  = entry.get("view_count"),
             upload_date = entry.get("upload_date"),
         )
-        stream_url = cls._extract_stream_url(entry)
+        stream_url, http_headers = cls._extract_stream_info(entry)
         if stream_url:
             track.stream_url_cache   = stream_url
             track.stream_url_expires = time.monotonic() + config.STREAM_URL_TTL
+            if http_headers:
+                track.http_headers = http_headers
         return track
 
     @staticmethod
-    def _extract_stream_url(entry: dict) -> str | None:
+    def _is_webpage_url(stream: str) -> bool:
+        try:
+            parsed = urlparse(stream)
+            netloc = parsed.netloc.lower()
+            if ":" in netloc:
+                netloc = netloc.split(":")[0]
+            return any(
+                netloc == d or netloc.endswith("." + d)
+                for d in ("youtube.com", "youtu.be", "youtube-nocookie.com")
+            )
+        except Exception:
+            return True
+
+    @classmethod
+    def _extract_stream_info(cls, entry: dict) -> tuple[str | None, dict[str, str] | None]:
+        """Return (direct_stream_url, http_headers) from a yt-dlp info dict."""
+        top_headers = entry.get("http_headers") if isinstance(entry.get("http_headers"), dict) else None
         formats = entry.get("formats") or []
         if formats:
-            # Valid audio-bearing formats: must have an audio codec and not be a storyboard
+            # Valid audio-bearing formats: must have an audio codec and not be a storyboard/SABR-only
             audio_formats = [
                 f for f in formats
                 if f.get("url")
                 and f.get("acodec") not in (None, "none", "")
                 and f.get("ext") != "mhtml"
+                and not cls._is_webpage_url(f["url"])
             ]
             # Prefer pure audio-only streams (vcodec is none)
             audio_only = [
@@ -384,24 +403,19 @@ class YouTubeExtractor:
                 best = max(candidates, key=lambda f: (f.get("abr") or f.get("tbr") or 0))
                 stream = best.get("url")
                 if stream:
-                    return stream
-        # Fallback: use the top-level URL from yt-dlp
-        # Only reject actual YouTube watch/short page URLs — CDN (googlevideo.com) is fine
+                    headers = best.get("http_headers") if isinstance(best.get("http_headers"), dict) else top_headers
+                    return stream, dict(headers) if headers else None
+
+        # Fallback: use the top-level URL selected by yt-dlp
         stream = entry.get("url")
-        if stream:
-            from urllib.parse import urlparse
-            try:
-                parsed = urlparse(stream)
-                netloc = parsed.netloc.lower()
-                if ":" in netloc:
-                    netloc = netloc.split(":")[0]
-                # Reject YouTube webpage domains (both apex and subdomains)
-                if any(netloc == d or netloc.endswith("." + d) for d in ("youtube.com", "youtu.be", "youtube-nocookie.com")):
-                    return None
-                return stream
-            except Exception:
-                pass
-        return None
+        if stream and not cls._is_webpage_url(stream):
+            return stream, dict(top_headers) if top_headers else None
+        return None, None
+
+    @classmethod
+    def _extract_stream_url(cls, entry: dict) -> str | None:
+        stream, _ = cls._extract_stream_info(entry)
+        return stream
 
     # ── Cache maintenance (V3 NEW) ────────────────────────────────────────────
 
@@ -503,10 +517,12 @@ class YouTubeExtractor:
         entry = (result.get("entries") or [result])[0]
         if not entry:
             return None
-        stream_url = self._extract_stream_url(entry)
+        stream_url, http_headers = self._extract_stream_info(entry)
         if stream_url and track:
             track.stream_url_cache = stream_url
             track.stream_url_expires = time.monotonic() + config.STREAM_URL_TTL
+            if http_headers:
+                track.http_headers = http_headers
         return stream_url
 
     async def prefetch_stream_url(self, track: Track) -> None:
@@ -526,10 +542,12 @@ class YouTubeExtractor:
             entry = (result.get("entries") or [result])[0]
             if not entry:
                 return
-            stream_url = self._extract_stream_url(entry)
+            stream_url, http_headers = self._extract_stream_info(entry)
             if stream_url:
                 track.stream_url_cache   = stream_url
                 track.stream_url_expires = time.monotonic() + config.STREAM_URL_TTL
+                if http_headers:
+                    track.http_headers = http_headers
                 logger.debug("Pre-fetched stream URL for '%s'", track.title[:50])
         except Exception as exc:
             logger.debug("Pre-fetch failed for '%s': %s", track.url[:60], exc)

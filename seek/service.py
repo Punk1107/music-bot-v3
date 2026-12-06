@@ -141,6 +141,7 @@ class SeekService:
             remaster_filter=remaster_filter,
             loudnorm_filter=loudnorm_filter,
             gapless=gapless_flag,
+            http_headers=getattr(track, "http_headers", None),
         )
 
         before_opts = ffmpeg_opts.get("before_options", "")

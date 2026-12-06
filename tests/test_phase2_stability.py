@@ -3021,6 +3021,43 @@ class TestPhase5ServerAutomationAndGovernance:
             assert res["title"] == "Recovered Track"
             assert call_count["n"] == 2
 
+        # 7. YouTubeExtractor._extract_stream_info forwards http_headers & AudioEffectsProcessor quotes them cleanly
+        import shlex
+        from core.audio import AudioEffectsProcessor
+
+        fake_entry = {
+            "id": "abc12345678",
+            "title": "Test Song",
+            "webpage_url": "https://www.youtube.com/watch?v=abc12345678",
+            "formats": [
+                {
+                    "url": "https://rr1---sn.googlevideo.com/videoplayback?c=ANDROID_VR",
+                    "acodec": "mp4a.40.2",
+                    "vcodec": "none",
+                    "abr": 128,
+                    "http_headers": {
+                        "User-Agent": "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; Android 12L)",
+                        "Referer": "https://www.youtube.com/",
+                    },
+                }
+            ],
+        }
+        tr = yt_mod.YouTubeExtractor._entry_to_track(fake_entry)
+        assert tr is not None
+        assert tr.http_headers is not None
+        assert "oculus" in tr.http_headers["User-Agent"]
+
+        aep = AudioEffectsProcessor()
+        ff_opts = aep.build_ffmpeg_options(http_headers=tr.http_headers)
+        tokens = shlex.split(ff_opts["before_options"])
+        assert "-user_agent" in tokens
+        ua_idx = tokens.index("-user_agent")
+        assert tokens[ua_idx + 1] == "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; Android 12L)"
+        assert "-headers" in tokens
+        hdr_idx = tokens.index("-headers")
+        assert "Referer: https://www.youtube.com/\r\n" in tokens[hdr_idx + 1]
+
+
 
 
 
