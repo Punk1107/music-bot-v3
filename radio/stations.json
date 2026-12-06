@@ -8,9 +8,9 @@
     },
     {
       "id": "chillhop",
-      "name": "Chillhop Radio",
-      "url": "http://stream.chillhop.com/live.mp3",
-      "desc": "Chillhop & jazzy beats"
+      "name": "Chillhop & Beat Blender",
+      "url": "https://ice1.somafm.com/beatblender-128-mp3",
+      "desc": "Chillhop, deep beats & downtempo grooves"
     }
   ],
   "thai": [
@@ -31,19 +31,19 @@
     {
       "id": "soma_groovesalad",
       "name": "SomaFM: Groove Salad",
-      "url": "http://ice1.somafm.com/groovesalad-128-mp3",
+      "url": "https://ice1.somafm.com/groovesalad-128-mp3",
       "desc": "Downtempo ambient grooves"
     },
     {
       "id": "soma_defcon",
       "name": "SomaFM: DEF CON Radio",
-      "url": "http://ice1.somafm.com/defcon-128-mp3",
+      "url": "https://ice1.somafm.com/defcon-128-mp3",
       "desc": "Music for Hackers and Coders"
     },
     {
       "id": "soma_dronezone",
       "name": "SomaFM: Drone Zone",
-      "url": "http://ice1.somafm.com/dronezone-128-mp3",
+      "url": "https://ice1.somafm.com/dronezone-128-mp3",
       "desc": "Atmospheric ambient space music"
     }
   ],

@@ -78,11 +78,22 @@ class RadioCog(commands.Cog, name="Radio"):
         genre = "Custom"
 
         if not custom_url:
+            import re as _re
+            raw_query = (station_id or "").strip()
+            # Strip optional autocomplete genre prefix such as "[LOFI] Lofi Girl Radio"
+            cleaned_query = _re.sub(r"^\[[^\]]+\]\s*", "", raw_query).strip().lower()
+            raw_lower = raw_query.lower()
+
             matched_station = None
             matched_genre = "Online"
             for g, st_list in self.stations.items():
                 for st in st_list:
-                    if st["id"] == station_id or st["name"].lower() == station_id.lower():
+                    st_id = st["id"].lower()
+                    st_name = st["name"].lower()
+                    if (
+                        st_id in (raw_lower, cleaned_query)
+                        or st_name in (raw_lower, cleaned_query)
+                    ):
                         matched_station = st
                         matched_genre = g.title()
                         break
@@ -110,6 +121,30 @@ class RadioCog(commands.Cog, name="Radio"):
                 ephemeral=True,
             )
             return
+
+        # Quick reachability pre-check on real aiohttp sessions so dead 404/410
+        # streams fail cleanly once instead of spamming watchdog reconnect embeds.
+        http_session = getattr(self.bot, "http_session", None)
+        if http_session is not None:
+            try:
+                import aiohttp as _aiohttp
+                if isinstance(http_session, _aiohttp.ClientSession) and not http_session.closed:
+                    async with http_session.get(
+                        url,
+                        timeout=_aiohttp.ClientTimeout(total=4.0),
+                        allow_redirects=True,
+                    ) as probe_resp:
+                        if probe_resp.status in (404, 410):
+                            await interaction.followup.send(
+                                embed=error_embed(
+                                    "Radio Stream Offline",
+                                    f"**{name}** is currently unreachable (HTTP {probe_resp.status}). Please choose another station.",
+                                ),
+                                ephemeral=True,
+                            )
+                            return
+            except Exception:
+                pass
 
         # Ensure user is in voice channel
         music_cog = self.bot.cogs.get("Music")
