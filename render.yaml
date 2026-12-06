@@ -8,5 +8,17 @@ services:
     envVars:
       - key: PORT
         value: "8080"
+      - key: RENDER
+        value: "true"
+      - key: DB_MIGRATION_MODE
+        value: "sqlite_fallback"
+      - key: FFMPEG_POOL_SIZE
+        value: "0"
+      - key: FFMPEG_LOG_ERRORS
+        value: "true"
+      - key: EXTRACT_CONCURRENCY
+        value: "1"
+      - key: PLAYLIST_EXTRACT_CONCURRENCY
+        value: "1"
     healthCheckPath: /health
     autoDeploy: true

@@ -114,7 +114,8 @@ AUTO_RESUME: bool = os.getenv("AUTO_RESUME", "false").lower() == "true"
 SYNC_COMMANDS: bool = os.getenv("SYNC_COMMANDS", "false").lower() == "true"
 
 # ── Webserver ─────────────────────────────────────────────────────────────────
-WEB_PORT: int = int(os.getenv("WEB_PORT", "8080"))
+# Render injects PORT (which may override WEB_PORT); check PORT first.
+WEB_PORT: int = int(os.getenv("PORT") or os.getenv("WEB_PORT", "8080"))
 WEB_HOST: str = os.getenv("WEB_HOST", "0.0.0.0")
 # Optional bearer token for REST API (leave empty to disable auth)
 API_SECRET: str = os.getenv("API_SECRET", "")
@@ -132,9 +133,15 @@ SEARCH_CACHE_TTL: float = float(os.getenv("SEARCH_CACHE_TTL", "600.0"))  # 10 mi
 SEARCH_CACHE_MAX_SIZE: int = int(os.getenv("SEARCH_CACHE_MAX_SIZE", "256"))
 STREAM_URL_TTL: float = float(os.getenv("STREAM_URL_TTL", "14400.0"))   # 4 hours
 
-# ── yt-dlp Cookie & PO-Token (VPS anti-blocking, Feature 1.6) ────────────────
+# ── yt-dlp Cookie & PO-Token (VPS/Render anti-blocking, Feature 1.6) ─────────
 YTDL_COOKIE_FILE: str = os.getenv("YTDL_COOKIE_FILE", "cookies.txt")
+YTDL_COOKIES_B64: str = os.getenv("YTDL_COOKIES_B64", "")
 YTDL_PO_TOKEN: str = os.getenv("YTDL_PO_TOKEN", "")
+
+# ── FFmpeg Runtime Controls (Render Free 0.1 vCPU friendly) ──────────────────
+_IS_RENDER: bool = os.getenv("RENDER", "").strip().lower() in ("1", "true", "yes")
+FFMPEG_POOL_SIZE: int = max(0, int(os.getenv("FFMPEG_POOL_SIZE", "0" if _IS_RENDER else "2")))
+FFMPEG_LOG_ERRORS: bool = os.getenv("FFMPEG_LOG_ERRORS", "true" if _IS_RENDER else "false").strip().lower() == "true"
 
 # ── Extraction concurrency ─────────────────────────────────────────────────────
 EXTRACT_CONCURRENCY: int = int(os.getenv("EXTRACT_CONCURRENCY", "3"))
@@ -232,6 +239,9 @@ def setup_logging() -> None:
     root.addHandler(full_log)
     root.addHandler(error_log)
 
-    # Silence noisy third-party loggers
+    # Silence noisy third-party loggers, but keep discord.voice_client &
+    # discord.player at INFO so voice handshake / DAVE / Opus issues surface in cloud logs.
     for noisy in ("discord", "discord.http", "discord.gateway", "aiohttp.access"):
         logging.getLogger(noisy).setLevel(logging.WARNING)
+    for voice_log in ("discord.voice_client", "discord.player"):
+        logging.getLogger(voice_log).setLevel(logging.INFO)

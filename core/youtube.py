@@ -37,6 +37,43 @@ _YOUTUBE_DOMAINS = frozenset([
     "music.youtube.com", "youtu.be",
 ])
 
+# ── Cookie & PO-Token resolution (Feature 1.6 + Render Secret / Env support) ─
+
+def resolve_cookie_file() -> Optional[str]:
+    """
+    Resolve a usable Netscape cookies.txt path for yt-dlp.
+
+    Search order:
+      1. Explicit YTDL_COOKIE_FILE path (default: cookies.txt)
+      2. Render Secret File mount (/etc/secrets/cookies.txt)
+      3. Base64-encoded YTDL_COOKIES_B64 env var -> written to data/cookies.runtime.txt
+    """
+    candidates = [Path(config.YTDL_COOKIE_FILE), Path("/etc/secrets/cookies.txt")]
+    for candidate in candidates:
+        try:
+            if candidate.is_file() and candidate.stat().st_size > 0:
+                return str(candidate)
+        except OSError:
+            continue
+
+    raw_b64 = getattr(config, "YTDL_COOKIES_B64", "").strip()
+    if raw_b64:
+        try:
+            import base64
+            decoded = base64.b64decode(raw_b64)
+            out_path = Path("data") / "cookies.runtime.txt"
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_bytes(decoded)
+            try:
+                out_path.chmod(0o600)
+            except OSError:
+                pass
+            return str(out_path)
+        except Exception as exc:
+            logger.warning("yt-dlp: failed decoding YTDL_COOKIES_B64: %s", exc)
+    return None
+
+
 # ── yt-dlp option presets ─────────────────────────────────────────────────────
 
 _COMMON_OPTS: dict = {
@@ -44,10 +81,24 @@ _COMMON_OPTS: dict = {
     "remote_components": ["ejs:github"],
     "extractor_args": {
         "youtube": {
-            "player_client": ["android", "web"],
+            "player_client": ["android", "mweb", "web"],
         }
     },
 }
+
+# Inject cookiefile & PO-Token into _COMMON_OPTS *before* building preset dicts
+# so shallow copies (_META_OPTS, _STREAM_OPTS, _PLAYLIST_OPTS) inherit them!
+_resolved_cookie = resolve_cookie_file()
+if _resolved_cookie:
+    _COMMON_OPTS["cookiefile"] = _resolved_cookie
+    logger.info("yt-dlp: cookiefile loaded from '%s'", _resolved_cookie)
+else:
+    logger.debug("yt-dlp: no cookiefile found at '%s' — running without cookies", config.YTDL_COOKIE_FILE)
+
+if config.YTDL_PO_TOKEN:
+    _COMMON_OPTS.setdefault("extractor_args", {})\
+               .setdefault("youtube", {})["po_token"] = [config.YTDL_PO_TOKEN]
+    logger.info("yt-dlp: PO-Token configured")
 
 _META_OPTS: dict = {
     **_COMMON_OPTS,
@@ -101,21 +152,6 @@ _PLAYLIST_OPTS: dict = {
     "socket_timeout":     20,
     "skip_download":      True,
 }
-
-# ── Cookie & PO-Token injection (Feature 1.6) ──────────────────────────────
-# Applied once at module load; silently skipped when files are absent.
-# This means local dev works without cookies; VPS just needs cookies.txt present.
-_cookie_path = Path(config.YTDL_COOKIE_FILE)
-if _cookie_path.is_file():
-    _COMMON_OPTS["cookiefile"] = str(_cookie_path)
-    logger.info("yt-dlp: cookiefile loaded from '%s'", _cookie_path)
-else:
-    logger.debug("yt-dlp: no cookiefile found at '%s' — running without cookies", _cookie_path)
-
-if config.YTDL_PO_TOKEN:
-    _COMMON_OPTS.setdefault("extractor_args", {})\
-               .setdefault("youtube", {})["po_token"] = [config.YTDL_PO_TOKEN]
-    logger.info("yt-dlp: PO-Token configured")
 
 
 class YouTubeExtractor:

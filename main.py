@@ -242,13 +242,41 @@ class MusicBot(commands.Bot):
         self.task_watchdog     = DeadTaskWatchdog(interval=60.0)
         metrics_module.set_collector(self.metrics)
 
-        # Ensure Opus audio codec is loaded
+        # Ensure Opus audio codec is loaded (with explicit Linux shared-lib fallbacks for Docker/Render)
         if not discord.opus.is_loaded():
             try:
                 discord.opus._load_default()
-                logger.info("✅ Opus audio codec loaded (is_loaded=%s)", discord.opus.is_loaded())
             except Exception as exc:
-                logger.warning("Could not auto-load Opus audio codec: %s", exc)
+                logger.warning("Could not auto-load default Opus audio codec: %s", exc)
+        if not discord.opus.is_loaded():
+            import ctypes.util
+            opus_candidates = [
+                ctypes.util.find_library("opus"),
+                "libopus.so.0",
+                "libopus.so",
+                "libopus.dylib",
+            ]
+            for lib_name in opus_candidates:
+                if not lib_name:
+                    continue
+                try:
+                    discord.opus.load_opus(lib_name)
+                    if discord.opus.is_loaded():
+                        logger.info("✅ Opus audio codec loaded via fallback '%s'", lib_name)
+                        break
+                except Exception:
+                    continue
+        if discord.opus.is_loaded():
+            logger.info("✅ Opus audio codec ready (is_loaded=True)")
+        else:
+            logger.error("❌ Opus audio codec failed to load! Voice playback will not work.")
+
+        # Log Discord Voice E2EE (DAVE) library readiness
+        try:
+            import davey  # type: ignore[import-not-found]
+            logger.info("✅ Discord Voice DAVE E2EE library loaded (davey=%s)", getattr(davey, "__version__", "installed"))
+        except ImportError:
+            logger.warning("⚠️ 'davey' package is NOT installed — Discord voice connections may fail with code 4017!")
 
         # Shared aiohttp session
         self.http_session = aiohttp.ClientSession(
