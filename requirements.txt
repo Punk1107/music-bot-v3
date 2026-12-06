@@ -1,7 +1,9 @@
 # ── Discord ────────────────────────────────────────────────────────────────────
 discord.py[voice]>=2.7.1
 PyNaCl>=1.5.0
-davey>=0.1.0
+# Pin davey <0.2.0: davey 0.2.0 breaks DAVE E2EE transitions in discord.py 2.7.x
+# causing complete voice silence with zero errors (discord.py issue #10557).
+davey==0.1.4
 
 # ── Audio extraction ──────────────────────────────────────────────────────────
 yt-dlp[default]>=2026.6.9
