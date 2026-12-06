@@ -3,11 +3,14 @@ FROM python:3.12-slim
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1
 
+# Install Deno (yt-dlp's native zero-config JS runtime for YouTube EJS challenges)
+COPY --from=denoland/deno:bin /deno /usr/local/bin/deno
+
 # Install system dependencies:
 #   ffmpeg          — audio transcoding
 #   libopus0/dev    — Opus codec required by discord.py voice
 #   libsodium-dev   — required by PyNaCl (Discord voice encryption)
-#   nodejs          — JS runtime required by yt-dlp for YouTube EJS challenges
+#   nodejs          — fallback JS runtime for yt-dlp
 #   ca-certificates — TLS verification for streams & remote components
 #   build-essential — C compiler for native Python packages
 #   curl            — healthcheck

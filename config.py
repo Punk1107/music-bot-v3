@@ -129,19 +129,20 @@ API_RATE_LIMIT: int = int(os.getenv("API_RATE_LIMIT", "60"))
 
 # ── Audio (FFmpeg only — Lavalink removed in V3) ──────────────────────────────
 YTDL_AUDIO_FORMAT: str = os.getenv("YTDL_AUDIO_FORMAT", "bestaudio/best")
-YTDL_RETRIES: int = int(os.getenv("YTDL_RETRIES", "3"))
-YTDL_TIMEOUT: float = float(os.getenv("YTDL_TIMEOUT", "30.0"))
-YTDL_STREAM_TIMEOUT: float = float(os.getenv("YTDL_STREAM_TIMEOUT", "20.0"))
+YTDL_RETRIES: int = int(os.getenv("YTDL_RETRIES", "1" if _IS_RENDER_ENV else "3"))
+YTDL_TIMEOUT: float = float(os.getenv("YTDL_TIMEOUT", "25.0" if _IS_RENDER_ENV else "30.0"))
+YTDL_STREAM_TIMEOUT: float = float(os.getenv("YTDL_STREAM_TIMEOUT", "25.0" if _IS_RENDER_ENV else "20.0"))
 YTDL_CACHE_TIMEOUT: float = float(os.getenv("YTDL_CACHE_TIMEOUT", "1800.0"))  # 30 min
 YTDL_CACHE_MAX_SIZE: int = int(os.getenv("YTDL_CACHE_MAX_SIZE", "512"))
 SEARCH_CACHE_TTL: float = float(os.getenv("SEARCH_CACHE_TTL", "600.0"))  # 10 min
 SEARCH_CACHE_MAX_SIZE: int = int(os.getenv("SEARCH_CACHE_MAX_SIZE", "256"))
 STREAM_URL_TTL: float = float(os.getenv("STREAM_URL_TTL", "14400.0"))   # 4 hours
 
-# ── yt-dlp Cookie & PO-Token (VPS/Render anti-blocking, Feature 1.6) ─────────
+# ── yt-dlp Cookie, PO-Token & Proxy (VPS/Render anti-blocking, Feature 1.6) ──
 YTDL_COOKIE_FILE: str = os.getenv("YTDL_COOKIE_FILE", "cookies.txt")
 YTDL_COOKIES_B64: str = os.getenv("YTDL_COOKIES_B64", "")
 YTDL_PO_TOKEN: str = os.getenv("YTDL_PO_TOKEN", "")
+YTDL_PROXY: str = os.getenv("YTDL_PROXY", "")
 
 # ── FFmpeg Runtime Controls (Render Free 0.1 vCPU friendly) ──────────────────
 FFMPEG_POOL_SIZE: int = max(0, int(os.getenv("FFMPEG_POOL_SIZE", "0" if _IS_RENDER_ENV else "2")))
