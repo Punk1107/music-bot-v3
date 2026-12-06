@@ -65,7 +65,8 @@ DB_DEADLOCK_RETRIES: int = int(os.getenv("DB_DEADLOCK_RETRIES", "3"))
 # On Render (RENDER=true) without an external DB_HOST, default automatically to sqlite_fallback
 # so startup never fails trying to reach 127.0.0.1:3306.
 _IS_RENDER_ENV: bool = os.getenv("RENDER", "").strip().lower() in ("1", "true", "yes")
-_DEFAULT_DB_MODE: str = "sqlite_fallback" if (_IS_RENDER_ENV and not os.getenv("DB_HOST")) else "mysql"
+_HAS_REMOTE_MYSQL: bool = DB_HOST.strip().lower() not in ("", "127.0.0.1", "localhost", "::1")
+_DEFAULT_DB_MODE: str = "sqlite_fallback" if (_IS_RENDER_ENV and not _HAS_REMOTE_MYSQL) else "mysql"
 DB_MIGRATION_MODE: str = os.getenv("DB_MIGRATION_MODE", _DEFAULT_DB_MODE).strip().lower()
 
 # Legacy SQLite file path (used by migration script, dual_write, and sqlite_fallback)
