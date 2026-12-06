@@ -2949,6 +2949,55 @@ class TestPhase5ServerAutomationAndGovernance:
         assert player.has_tracks is False
         assert player.is_active_session is True
 
+    @pytest.mark.asyncio
+    async def test_render_deployment_voice_cookie_and_pool_fixes(self, tmp_path, monkeypatch):
+        """Verify Render deployment fixes: cookie resolution/inheritance, low-CPU pool_size=0, stderr logging."""
+        import base64
+        import sys
+        import config
+        from core import youtube as yt_mod
+        from core.ffmpeg_pool import FFmpegWarmPool
+
+        # 1. Cookie file resolution via explicit path
+        cookie_file = tmp_path / "render_cookies.txt"
+        cookie_file.write_text("# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t2147483647\tSID\tval\n")
+        monkeypatch.setattr(config, "YTDL_COOKIE_FILE", str(cookie_file))
+        monkeypatch.setattr(config, "YTDL_COOKIES_B64", "")
+        assert yt_mod.resolve_cookie_file() == str(cookie_file)
+
+        # 2. Cookie file resolution via YTDL_COOKIES_B64 fallback
+        monkeypatch.setattr(config, "YTDL_COOKIE_FILE", str(tmp_path / "missing.txt"))
+        b64_payload = base64.b64encode(b"# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t2147483647\tSID\tb64\n").decode()
+        monkeypatch.setattr(config, "YTDL_COOKIES_B64", b64_payload)
+        monkeypatch.chdir(tmp_path)
+        resolved_b64 = yt_mod.resolve_cookie_file()
+        assert resolved_b64 is not None
+        assert (tmp_path / "data" / "cookies.runtime.txt").is_file()
+
+        # 3. _META_OPTS, _STREAM_OPTS, _PLAYLIST_OPTS stay consistent with _COMMON_OPTS cookiefile
+        if "cookiefile" in yt_mod._COMMON_OPTS:
+            assert yt_mod._META_OPTS.get("cookiefile") == yt_mod._COMMON_OPTS["cookiefile"]
+            assert yt_mod._STREAM_OPTS.get("cookiefile") == yt_mod._COMMON_OPTS["cookiefile"]
+            assert yt_mod._PLAYLIST_OPTS.get("cookiefile") == yt_mod._COMMON_OPTS["cookiefile"]
+
+        # 4. FFmpegWarmPool(pool_size=0) skips spawning background anullsrc processes (Render 0.1 vCPU)
+        pool = FFmpegWarmPool(pool_size=0)
+        with patch.object(FFmpegWarmPool, "_verify_ffmpeg", AsyncMock(return_value=True)), \
+             patch.object(pool, "_fill_pool", AsyncMock()) as mock_fill:
+            await pool.initialise()
+            await pool.replenish()
+            mock_fill.assert_not_awaited()
+            assert pool.pool_ready == 0
+
+        # 5. FFMPEG_LOG_ERRORS=True passes stderr & -loglevel error to FFmpegPCMAudio
+        monkeypatch.setattr(config, "FFMPEG_LOG_ERRORS", True)
+        with patch("discord.FFmpegPCMAudio") as mock_ffmpeg:
+            pool.acquire("https://stream.example/audio.webm", {"before_options": "-nostdin", "options": "-vn"})
+            _, kwargs = mock_ffmpeg.call_args
+            assert kwargs["stderr"] is sys.stderr
+            assert "-loglevel error" in kwargs["before_options"]
+
+
 
 
 

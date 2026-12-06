@@ -161,9 +161,10 @@ _CHAPTER_OPTS: dict = {
     },
 }
 
-_cookie_path = Path(config.YTDL_COOKIE_FILE)
-if _cookie_path.is_file():
-    _CHAPTER_OPTS["cookiefile"] = str(_cookie_path)
+from core.youtube import resolve_cookie_file as _resolve_cookie_file
+_cookie_file = _resolve_cookie_file()
+if _cookie_file:
+    _CHAPTER_OPTS["cookiefile"] = _cookie_file
 
 
 def _fetch_chapter_metadata(video_url: str) -> dict:

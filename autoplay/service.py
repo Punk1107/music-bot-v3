@@ -63,10 +63,10 @@ _RELATED_OPTS: dict = {
 }
 
 # Inject cookies / PO-Token if configured (mirrors core/youtube.py)
-from pathlib import Path as _Path
-_cookie_path = _Path(config.YTDL_COOKIE_FILE)
-if _cookie_path.is_file():
-    _RELATED_OPTS["cookiefile"] = str(_cookie_path)
+from core.youtube import resolve_cookie_file as _resolve_cookie_file
+_cookie_file = _resolve_cookie_file()
+if _cookie_file:
+    _RELATED_OPTS["cookiefile"] = _cookie_file
 if config.YTDL_PO_TOKEN:
     _RELATED_OPTS.setdefault("extractor_args", {}) \
                  .setdefault("youtube", {})["po_token"] = [config.YTDL_PO_TOKEN]

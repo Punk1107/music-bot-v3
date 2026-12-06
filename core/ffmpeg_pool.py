@@ -45,10 +45,12 @@ from typing import Optional
 
 import discord
 
+import config
+
 logger = logging.getLogger(__name__)
 
 # ── Configuration ─────────────────────────────────────────────────────────────
-POOL_SIZE         = 2       # Warm sources to keep ready
+POOL_SIZE         = config.FFMPEG_POOL_SIZE  # 0 on Render (low vCPU), 2 locally
 WARM_TIMEOUT_SECS = 0.5     # Max time to wait for a warm source
 _FFMPEG_VERIFIED  = False   # Module-level flag — set once on first verify
 
@@ -64,9 +66,10 @@ class FFmpegWarmPool:
         await pool.replenish()           # Schedule after each acquire
     """
 
-    def __init__(self, pool_size: int = POOL_SIZE) -> None:
-        self._pool_size  = pool_size
-        self._ready:     asyncio.Queue  = asyncio.Queue(maxsize=pool_size * 2)
+    def __init__(self, pool_size: Optional[int] = None) -> None:
+        resolved_size = getattr(config, "FFMPEG_POOL_SIZE", POOL_SIZE) if pool_size is None else pool_size
+        self._pool_size  = max(0, int(resolved_size))
+        self._ready:     asyncio.Queue  = asyncio.Queue(maxsize=max(1, self._pool_size * 2))
         self._lock:      asyncio.Lock   = asyncio.Lock()
         self._warming:   bool           = False
         self._start_time: float         = time.monotonic()
@@ -74,9 +77,12 @@ class FFmpegWarmPool:
     # ── Lifecycle ─────────────────────────────────────────────────────────────
 
     async def initialise(self) -> None:
-        """Verify FFmpeg is available, then warm the pool."""
+        """Verify FFmpeg is available, then warm the pool (skipped when pool_size=0)."""
         if not await self._verify_ffmpeg():
             logger.warning("FFmpegWarmPool: ffmpeg binary not found — pool disabled.")
+            return
+        if self._pool_size <= 0:
+            logger.info("FFmpegWarmPool: verified ffmpeg; warm pool disabled (pool_size=0, low-CPU mode).")
             return
         await self._fill_pool()
         logger.info("FFmpegWarmPool: %d source(s) pre-warmed.", self._pool_size)
@@ -138,17 +144,26 @@ class FFmpegWarmPool:
         except asyncio.QueueEmpty:
             pass
 
-        source = discord.FFmpegPCMAudio(
-            stream_url,
-            before_options=ffmpeg_opts.get("before_options", ""),
-            options=ffmpeg_opts.get("options", "-vn"),
-        )
+        before_options = ffmpeg_opts.get("before_options", "")
+        options = ffmpeg_opts.get("options", "-vn")
+        kwargs: dict = {
+            "before_options": before_options,
+            "options": options,
+        }
+        if getattr(config, "FFMPEG_LOG_ERRORS", False):
+            if "-loglevel" not in before_options:
+                kwargs["before_options"] = f"-loglevel error {before_options}".strip()
+            kwargs["stderr"] = sys.stderr
+
+        source = discord.FFmpegPCMAudio(stream_url, **kwargs)
         return source
 
     # ── Replenish (call after each acquire) ───────────────────────────────────
 
     async def replenish(self) -> None:
         """Background: refill the pool back to POOL_SIZE."""
+        if self._pool_size <= 0:
+            return
         async with self._lock:
             if self._warming:
                 return
