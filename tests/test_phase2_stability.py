@@ -3057,6 +3057,68 @@ class TestPhase5ServerAutomationAndGovernance:
         hdr_idx = tokens.index("-headers")
         assert "Referer: https://www.youtube.com/\r\n" in tokens[hdr_idx + 1]
 
+        # 8. _clean_url strips ?si= tracking tokens cleanly (for cache hit accuracy)
+        assert yt_mod.YouTubeExtractor._clean_url(
+            "https://youtu.be/MQPwviy8V-4?si=B1ufKxBx8zIs40Xs"
+        ) == "https://youtu.be/MQPwviy8V-4"
+        assert yt_mod.YouTubeExtractor._clean_url(
+            "https://youtu.be/MQPwviy8V-4?si=B1ufKxBx8zIs40Xs&t=42"
+        ) == "https://youtu.be/MQPwviy8V-4?t=42"
+        assert yt_mod.YouTubeExtractor._clean_url(
+            "https://www.youtube.com/watch?v=MQPwviy8V-4&list=RD123&index=2&si=abc"
+        ) == "https://www.youtube.com/watch?v=MQPwviy8V-4"
+
+        # 9. _run_ytdl re-raises transient YT errors even when ignoreerrors=True so _extract auto-retries
+        transient_calls = {"n": 0}
+        class _TransientYDL:
+            def __init__(self, opts):
+                self.opts = opts
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                return False
+            def extract_info(self, q, download=False):
+                transient_calls["n"] += 1
+                if transient_calls["n"] == 1:
+                    return None  # primary with ignoreerrors=True swallowed bot-check
+                if transient_calls["n"] == 2:
+                    raise Exception("ERROR: [youtube] MQPwviy8V-4: The page needs to be reloaded.")
+                return {"id": "MQPwviy8V-4", "title": "Auto-Retried Track", "url": "https://cdn.example/ok.m4a"}
+
+        yt_extractor = yt_mod.YouTubeExtractor()
+        monkeypatch.setattr(config, "YTDL_RETRIES", 2)
+        with patch("core.youtube.yt_dlp.YoutubeDL", _TransientYDL), \
+             patch("core.youtube.asyncio.sleep", AsyncMock()) as mock_sleep:
+            recovered = await yt_extractor._extract(
+                "https://youtu.be/MQPwviy8V-4",
+                opts={**yt_mod._META_OPTS, "extract_flat": False},
+                use_cache=False,
+            )
+            assert recovered is not None
+            assert recovered["title"] == "Auto-Retried Track"
+            assert transient_calls["n"] == 3
+            mock_sleep.assert_awaited_once_with(1)
+
+        # Non-transient error with ignoreerrors=True still returns None without raising
+        class _PermanentErrYDL:
+            def __init__(self, opts):
+                self.opts = opts
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                return False
+            def extract_info(self, q, download=False):
+                if self.opts.get("ignoreerrors"):
+                    return None
+                raise Exception("ERROR: [youtube] dead1234567: Private video.")
+
+        with patch("core.youtube.yt_dlp.YoutubeDL", _PermanentErrYDL):
+            dead = yt_mod.YouTubeExtractor._run_ytdl(
+                {"extract_flat": False, "ignoreerrors": True},
+                "https://youtu.be/dead1234567",
+            )
+            assert dead is None
+
 
 
 
