@@ -23,7 +23,7 @@ import re
 import time
 from pathlib import Path
 from typing import Optional
-from urllib.parse import urlparse
+from urllib.parse import parse_qsl, urlencode, urlparse, urlsplit, urlunsplit
 
 import yt_dlp
 
@@ -36,6 +36,24 @@ _YOUTUBE_DOMAINS = frozenset([
     "youtube.com", "www.youtube.com", "m.youtube.com",
     "music.youtube.com", "youtu.be",
 ])
+
+_TRANSIENT_YT_ERRORS: tuple[str, ...] = (
+    "the page needs to be reloaded",
+    "sign in to confirm you",
+    "http error 429",
+    "too many requests",
+    "failed to extract any player response",
+)
+
+_STRIP_YT_QUERY_PARAMS: frozenset[str] = frozenset({
+    "list", "index", "start_radio", "si",
+})
+
+
+def _is_transient_yt_error(exc: Exception) -> bool:
+    """Return True for transient YouTube extraction errors worth auto-retrying."""
+    msg = str(exc).lower()
+    return any(token in msg for token in _TRANSIENT_YT_ERRORS)
 
 # ── Cookie & PO-Token resolution (Feature 1.6 + Render Secret / Env support) ─
 
@@ -218,9 +236,14 @@ class YouTubeExtractor:
     @staticmethod
     def _clean_url(url: str) -> str:
         if "youtube.com" in url or "youtu.be" in url:
-            url = re.sub(r"[&?]list=[^&]*", "", url)
-            url = re.sub(r"[&?]index=[^&]*", "", url)
-            url = re.sub(r"[&?]start_radio=[^&]*", "", url)
+            parsed = urlsplit(url)
+            if parsed.query:
+                filtered = [
+                    (k, v)
+                    for k, v in parse_qsl(parsed.query, keep_blank_values=True)
+                    if k.lower() not in _STRIP_YT_QUERY_PARAMS
+                ]
+                return urlunsplit(parsed._replace(query=urlencode(filtered)))
         return url
 
     @staticmethod
@@ -232,9 +255,9 @@ class YouTubeExtractor:
                     return info
             except Exception as exc:
                 err_text = str(exc)
-                if "Requested format is not available" not in err_text:
+                if "Requested format is not available" not in err_text and not _is_transient_yt_error(exc):
                     raise
-                logger.warning("yt-dlp primary format unavailable for %r — retrying single fast fallback", query[:60])
+                logger.warning("yt-dlp primary error for %r (%s) — retrying single fast fallback", query[:60], err_text[:80])
 
         # Single fast fallback (bounded to avoid blocking 0.1 vCPU hosts like Render Free).
         # Skips fallback for flat search/playlist calls.
@@ -265,7 +288,7 @@ class YouTubeExtractor:
                 return ydl_fb.extract_info(query, download=False)
         except Exception as fb_exc:
             logger.warning("yt-dlp fallback failed for %r: %s", query[:60], fb_exc)
-            if not opts.get("ignoreerrors"):
+            if not opts.get("ignoreerrors") or _is_transient_yt_error(fb_exc):
                 raise
             return None
 
