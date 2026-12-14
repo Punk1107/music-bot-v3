@@ -86,6 +86,7 @@ class DashboardService:
         player = self.bot.get_player(guild_id)
         vc: Optional[discord.VoiceClient] = guild.voice_client if guild else None
 
+        is_mystery = bool(getattr(player, "mystery_dj", False))
         now_playing_data = None
         if player.now_playing:
             t = player.now_playing
@@ -95,7 +96,11 @@ class DashboardService:
                 "duration": t.duration,
                 "thumbnail": t.thumbnail,
                 "uploader": t.uploader,
-                "requested_by": t.requested_by_name or (f"User#{t.requested_by_id}" if t.requested_by_id else None),
+                "requested_by": (
+                    "🎭 Mystery DJ"
+                    if is_mystery
+                    else (t.requested_by_name or (f"User#{t.requested_by_id}" if t.requested_by_id else None))
+                ),
                 "elapsed": player.elapsed_seconds,
                 "remaining": player.remaining_seconds,
                 "progress": round(player.progress_fraction() * 100, 1),
@@ -111,7 +116,11 @@ class DashboardService:
                     "duration": track.duration,
                     "thumbnail": track.thumbnail,
                     "uploader": track.uploader,
-                    "requested_by": track.requested_by_name or (f"User#{track.requested_by_id}" if track.requested_by_id else None),
+                    "requested_by": (
+                        "🎭 Mystery DJ"
+                        if is_mystery
+                        else (track.requested_by_name or (f"User#{track.requested_by_id}" if track.requested_by_id else None))
+                    ),
                     "eta_seconds": player.eta_seconds(i + 1),
                 }
             )
@@ -150,8 +159,9 @@ class DashboardService:
         # Gen 6.0 Domain 2: Live intelligence telemetry (Camelot key, mood, DR, live chord)
         intel_data = None
         if player.now_playing:
+            from intelligence import TrackAudioProfile
             prof = getattr(player.now_playing, "audio_profile", None)
-            if prof is not None:
+            if isinstance(prof, TrackAudioProfile):
                 from intelligence.spectral import format_chord_progression
                 intel_data = {
                     "mood": prof.mood,
@@ -163,6 +173,20 @@ class DashboardService:
                     "current_chord": prof.chord_at(float(player.elapsed_seconds)),
                     "chord_progression": format_chord_progression(prof.chords, max_chords=8),
                 }
+
+        # Gen 6.0 Domain 3: Party telemetry (Hype Meter, Mystery DJ, Aux, Broadcast)
+        from party import PartyHub
+        party_hub = getattr(self.bot, "party", None)
+        party_data = None
+        if isinstance(party_hub, PartyHub):
+            pst = party_hub.get_guild(guild_id)
+            party_data = {
+                "hype_score": pst.hype.current_score(),
+                "hype_tier": pst.hype.tier_label(),
+                "mystery_dj": is_mystery,
+                "aux_holder": pst.aux.current_holder(),
+                "broadcast_active": pst.broadcaster.active,
+            }
 
         return {
             "guild_id": str(guild_id),
@@ -184,6 +208,7 @@ class DashboardService:
             "presets": presets_list,
             "total_duration": total_dur,
             "intelligence": intel_data,
+            "party": party_data,
         }
 
     # ── Playback Controls ─────────────────────────────────────────────────────

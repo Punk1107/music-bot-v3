@@ -489,6 +489,21 @@ class MusicCog(commands.Cog, name="Music"):
                     )
                 except Exception as intel_exc:
                     logger.debug("Intelligence outcome record skipped: %s", intel_exc)
+            # Gen 6.0 Domain 3: Aux turn handoff (3.1), Hype Meter (3.11), Mystery DJ reveal (3.12)
+            party_hub = getattr(self.bot, "party", None)
+            if party_hub is not None:
+                try:
+                    pst = party_hub.get_guild(guild_id)
+                    if pst.aux.is_active:
+                        pst.aux.advance_turn()
+                    pst.hype.record_event(
+                        "skip" if is_skipped else "zero_skip_complete",
+                        track_title=old_track.title,
+                    )
+                    if getattr(player, "mystery_dj", False):
+                        pst.mystery.reveal_track(old_track.url)
+                except Exception as party_exc:
+                    logger.debug("Party track-end hook skipped: %s", party_exc)
             player._was_skipped = False
 
         await player.finish_track()
@@ -687,10 +702,14 @@ class MusicCog(commands.Cog, name="Music"):
                 ducker = getattr(self.bot, "voice_ducker", None)
                 if ducker and player.dsp.voice_ducking:
                     ducker.attach_voice_client_hook(guild_id, vc)
+                party_hub = getattr(self.bot, "party", None)
+                pst = party_hub.get_guild(guild_id) if party_hub is not None else None
                 source = PsychoacousticPCMTransformer(
                     source,
                     player.dsp,
                     is_dj_speaking=(lambda gid=guild_id, d=ducker: d.is_speaking(gid)) if ducker else None,
+                    soundboard=pst.soundboard if pst else None,
+                    broadcaster=pst.broadcaster if pst else None,
                 )
             vc.play(source, after=after_play)
             # Remember outgoing BPM for Feature 1.1 beatmatching on next track
@@ -852,6 +871,21 @@ class MusicCog(commands.Cog, name="Music"):
         # Feature 3: Queue permission check
         if not await self._check_queue_permission(interaction):
             return
+
+        # Gen 6.0 Feature 3.1: Pass the Aux turn enforcement
+        party_hub = getattr(self.bot, "party", None)
+        if party_hub is not None:
+            pst = party_hub.get_guild(interaction.guild_id)
+            if pst.aux.is_active and not pst.aux.can_queue(interaction.user.id):
+                holder = pst.aux.current_holder()
+                await interaction.followup.send(
+                    embed=error_embed(
+                        "🎧 Pass the Aux Active",
+                        f"It's currently <@{holder}>'s turn to queue! Wait for the Aux Token handoff or use `/quiz aux pass`.",
+                    ),
+                    ephemeral=True,
+                )
+                return
 
         vc = await self._ensure_voice(interaction)
         if not vc:

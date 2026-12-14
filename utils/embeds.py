@@ -154,7 +154,11 @@ def now_playing_embed(
     view_val = format_views(track.view_count)  if track.view_count else "—"
     q_size   = len(player)
     q_val    = f"{q_size} {t('embed.in_queue', locale)}"
-    req_val  = f"@{track.requested_by_name}" if track.requested_by_name else "—"
+    req_val  = (
+        "🎭 Mystery DJ"
+        if getattr(player, "mystery_dj", False)
+        else (f"@{track.requested_by_name}" if track.requested_by_name else "—")
+    )
     loop_val = t(f"loop.mode_{player.loop_mode.value.lower()}", locale)
     vol_val  = f"{int(player.volume * 100)}%"
     footer_icon = bot_user.display_avatar.url if bot_user else None
@@ -330,8 +334,13 @@ def queue_embed(
     if items:
         now_prof = getattr(player.now_playing, "audio_profile", None) if player.now_playing else None
         now_cam = getattr(now_prof, "camelot_key", None) if now_prof else None
+        is_mystery = bool(getattr(player, "mystery_dj", False))
         for i, track in enumerate(items, start + 1):
-            req = f" · *{track.requested_by_name}*" if track.requested_by_name else ""
+            req = (
+                " · *🎭 Mystery DJ*"
+                if is_mystery
+                else (f" · *{track.requested_by_name}*" if track.requested_by_name else "")
+            )
             fav = " ❤️" if track.is_favorite else ""
             cam_tag = ""
             tr_prof = getattr(track, "audio_profile", None)

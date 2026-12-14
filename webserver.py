@@ -292,6 +292,9 @@ class WebServer:
         self.app.router.add_get("/api/v1/guild/{id}/nowplaying", self._api_nowplaying)
         self.app.router.add_get("/api/v1/guild/{id}/queue",      self._api_queue)
         self.app.router.add_get("/api/v1/guild/{id}/analytics",  self._api_analytics)
+        # Gen 6.0 Domain 3: Live Radio DJ Broadcast Studio (3.5) & Offline YIN Karaoke (3.6)
+        self.app.router.add_get("/stream/{id}",                  self._stream_broadcast)
+        self.app.router.add_get("/karaoke",                      self._karaoke_page)
 
     # ── Basic endpoints ───────────────────────────────────────────────────────
 
@@ -309,6 +312,59 @@ class WebServer:
     async def _status(self, request: web.Request) -> web.Response:
         data = await self._build_stats()
         return web.json_response(data)
+
+    # ── Gen 6.0 Feature 3.5 & 3.6: Local Broadcast Stream & Offline Karaoke ──
+
+    async def _karaoke_page(self, request: web.Request) -> web.Response:
+        from party.audio_fx import KARAOKE_HTML
+        return web.Response(text=KARAOKE_HTML, content_type="text/html")
+
+    async def _stream_broadcast(self, request: web.Request) -> web.StreamResponse:
+        """Serve chunked HTTP Icecast-compatible WAV audio stream for LAN browsers & VLC."""
+        from party.audio_fx import make_streaming_wav_header
+
+        try:
+            gid = int(request.match_info["id"])
+        except (ValueError, KeyError):
+            raise web.HTTPBadRequest(text="Invalid guild ID")
+
+        party = getattr(self.bot, "party", None)
+        if party is None:
+            raise web.HTTPServiceUnavailable(text="Broadcast studio unavailable")
+        bc = party.get_guild(gid).broadcaster
+        if not bc.active:
+            raise web.HTTPNotFound(text="Broadcast is not active for this server. Run /radio broadcast start.")
+
+        resp = web.StreamResponse(
+            status=200,
+            headers={
+                "Content-Type": "audio/wav",
+                "Cache-Control": "no-cache, no-store",
+                "icy-name": bc.station_name,
+                "icy-br": "1536",
+                "icy-sr": "48000",
+            },
+        )
+        await resp.prepare(request)
+        await resp.write(make_streaming_wav_header())
+
+        q = bc.subscribe()
+        try:
+            while bc.active:
+                try:
+                    chunk = await asyncio.wait_for(q.get(), timeout=15.0)
+                except asyncio.TimeoutError:
+                    # Send 20ms silent keepalive frame so browser/VLC does not time out
+                    await resp.write(b"\x00" * 3840)
+                    continue
+                if not chunk:
+                    break
+                await resp.write(chunk)
+        except (ConnectionResetError, asyncio.CancelledError):
+            pass
+        finally:
+            bc.unsubscribe(q)
+        return resp
 
     # ── REST API v1 ───────────────────────────────────────────────────────────
 

@@ -285,6 +285,66 @@ class RadioCog(commands.Cog, name="Radio"):
         embed.set_footer(text="Uninterrupted 24/7 continuous playback with Watchdog auto-recovery")
         await interaction.followup.send(embed=embed, ephemeral=True)
 
+    # ── Gen 6.0 Feature 3.5: Live Radio DJ Broadcast Studio ──────────────────
+
+    @radio_group.command(
+        name="broadcast",
+        description="3.5 Start or stop local HTTP Icecast-compatible DJ broadcast stream (LAN/VLC)",
+    )
+    @app_commands.describe(
+        action="start, stop, or status",
+        station_name="Optional Icecast station name header",
+    )
+    @app_commands.choices(action=[
+        app_commands.Choice(name="📡 Start Live Broadcast", value="start"),
+        app_commands.Choice(name="⏹️ Stop Broadcast", value="stop"),
+        app_commands.Choice(name="📊 Broadcast Status", value="status"),
+    ])
+    async def radio_broadcast(
+        self,
+        interaction: discord.Interaction,
+        action: str = "start",
+        station_name: Optional[str] = None,
+    ) -> None:
+        await interaction.response.defer(ephemeral=True)
+        import asyncio
+        import config as _cfg
+
+        party = getattr(self.bot, "party", None)
+        if party is None or not interaction.guild_id:
+            await interaction.followup.send(embed=error_embed("Unavailable", "Broadcast studio not initialized."), ephemeral=True)
+            return
+
+        bc = party.get_guild(interaction.guild_id).broadcaster
+        host = getattr(_cfg, "WEB_HOST", "127.0.0.1")
+        if host == "0.0.0.0":
+            host = "localhost"
+        port = getattr(_cfg, "WEB_PORT", 8080)
+        stream_url = f"http://{host}:{port}/stream/{interaction.guild_id}"
+
+        if action == "start":
+            bc.start(station_name=station_name or f"{interaction.guild.name} Live DJ", loop=asyncio.get_running_loop())
+            await interaction.followup.send(
+                embed=success_embed(
+                    "📡 Live Radio DJ Broadcast Started",
+                    f"**Station:** `{bc.station_name}`\n**Stream URL (VLC / Browser):** `{stream_url}`\n"
+                    f"Chunks live guild PCM via HTTP with `icy-name` headers.",
+                ),
+                ephemeral=True,
+            )
+        elif action == "stop":
+            bc.stop()
+            await interaction.followup.send(
+                embed=success_embed("📡 Broadcast Stopped", "Closed local HTTP DJ broadcast stream."),
+                ephemeral=True,
+            )
+        else:
+            status = f"**LIVE** (`{bc.listener_count}` listener(s)) — `{stream_url}`" if bc.active else "**OFFLINE**"
+            await interaction.followup.send(
+                embed=success_embed("📡 Broadcast Studio Status", status),
+                ephemeral=True,
+            )
+
 
 async def setup(bot: "MusicBot") -> None:
     cog = RadioCog(bot)

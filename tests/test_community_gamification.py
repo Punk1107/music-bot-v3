@@ -702,3 +702,246 @@ class TestStreamingAndSourcesExpansion:
         assert "🔍" in hist_hit["name"]
 
         await db.close()
+
+
+# ═════════════════════════════════════════════════════════════════════════════
+# Gen 6.0 Domain 3: Gamification, Party Modes & Social Features (3.1 – 3.12)
+# ═════════════════════════════════════════════════════════════════════════════
+
+class TestGen6Domain3PartyAndSocial:
+    """Verify all 12 Domain 3 features (3.1 – 3.12) and Discord 100-command cap."""
+
+    def test_3_1_pass_the_aux_fsm(self):
+        from party.modes import PassTheAuxFSM
+
+        aux = PassTheAuxFSM(turn_timeout_sec=30.0)
+        assert aux.can_queue(999) is True  # IDLE allows everyone
+
+        holder = aux.start([101, 102, 103])
+        assert holder == 101
+        assert aux.can_queue(101) is True
+        assert aux.can_queue(102) is False
+
+        assert aux.advance_turn() == 102
+        # Sync removes current holder 102 -> auto-hands off to 103
+        assert aux.sync_listeners([101, 103]) == 103
+        # Timeout rotates to 101
+        assert aux.check_timeout(now=aux._turn_started_at + 40.0) is True
+        assert aux.current_holder() == 101
+
+    def test_3_2_tournament_bracket_byes_steal_and_tricks(self):
+        from quiz.glicko2 import (
+            QuizTournamentBracket,
+            TRICK_AUDIO_FILTERS,
+            compute_tournament_byes,
+        )
+
+        # Exact bye formula: Byes = 2^ceil(log2 P) - P
+        assert compute_tournament_byes(3) == 1
+        assert compute_tournament_byes(4) == 0
+        assert compute_tournament_byes(5) == 3
+        assert compute_tournament_byes(6) == 2
+        assert compute_tournament_byes(8) == 0
+
+        br = QuizTournamentBracket([1, 2, 3, 4, 5], trick_mode="reverse")
+        assert br.byes == 3
+        assert TRICK_AUDIO_FILTERS["reverse"] == "areverse"
+        assert "1.5" in TRICK_AUDIO_FILTERS["nightcore15"]
+        assert "bandpass=" in TRICK_AUDIO_FILTERS["bandpass"]
+
+        # Steal Mode 3-second secondary buzzer window
+        br.open_steal_window(wrong_user_id=1, duration_sec=3.0, now=100.0)
+        assert br.can_steal(1, now=101.0) is False
+        assert br.can_steal(2, now=102.5) is True
+        assert br.can_steal(2, now=103.5) is False
+
+        # Complete round 1 match (match 4 is 4 vs 5) -> advances to round 2
+        r1_pending = [m for m in br.matches if m.winner is None]
+        assert len(r1_pending) == 1
+        assert br.record_match_winner(r1_pending[0].match_id, r1_pending[0].player_a) is True
+        assert br.round_num == 2
+
+    def test_3_3_soundboard_overlay_and_amix(self):
+        import array
+        from dsp import DSPState
+        from dsp.pcm_engine import PsychoacousticPCMTransformer
+        from party.audio_fx import SoundboardOverlayQueue, build_soundboard_amix_filter
+
+        sb = SoundboardOverlayQueue()
+        n_frames = sb.enqueue_sfx("airhorn")
+        assert n_frames > 10
+        assert "amix=inputs=2:duration=first:dropout_transition=0.2" in build_soundboard_amix_filter("airhorn")
+
+        # Mixing into silent primary frame produces non-zero SFX audio without dropping stream
+        silent_frame = b"\x00" * 3840
+        class _SilentSrc(discord.AudioSource):
+            def read(self) -> bytes:
+                return silent_frame
+
+        xf = PsychoacousticPCMTransformer(_SilentSrc(), DSPState(), soundboard=sb)
+        mixed = xf.read()
+        arr = array.array("h")
+        arr.frombytes(mixed)
+        assert any(v != 0 for v in arr)
+
+    def test_3_4_quadratic_voting(self):
+        from party.voting import QuadraticVotingPoll
+
+        poll = QuadraticVotingPoll(["Rock", "Lo-Fi", "EDM"], budget=16)
+        ok, _ = poll.cast_vote(10, 0, 3)  # cost 9 <= 16
+        assert ok is True
+        assert poll.remaining_credits(10) == 7
+        ok2, _ = poll.cast_vote(10, 1, 3)  # 9 + 9 = 18 > 16 -> rejected
+        assert ok2 is False
+        ok3, _ = poll.cast_vote(10, 1, 2)  # 9 + 4 = 13 <= 16 -> accepted
+        assert ok3 is True
+        tally = poll.tally()
+        assert tally[0][1] == "Rock" and tally[0][2] == 3
+
+    def test_3_5_broadcast_hub_and_wav_header(self):
+        from party.audio_fx import GuildBroadcaster, make_streaming_wav_header
+
+        hdr = make_streaming_wav_header()
+        assert hdr[:4] == b"RIFF" and hdr[8:12] == b"WAVE"
+        bc = GuildBroadcaster(555)
+        bc.start("Test Station")
+        q = bc.subscribe()
+        bc.push_pcm(b"\x01\x02" * 64)
+        assert q.get_nowait() == b"\x01\x02" * 64
+        bc.stop()
+        assert bc.active is False
+
+    def test_3_6_offline_karaoke_yin_pitch_scorer(self):
+        import math
+        from party.audio_fx import KARAOKE_HTML, score_karaoke_pitch, yin_detect_pitch
+
+        sr = 8000.0
+        # Pure 440 Hz A4 sine wave -> YIN detects ~440 Hz and Gaussian score ≈ 100%
+        samples = [math.sin(2.0 * math.pi * 440.0 * i / sr) for i in range(1024)]
+        f_est = yin_detect_pitch(samples, sample_rate=sr)
+        assert f_est is not None
+        assert abs(f_est - 440.0) < 3.0
+
+        cents, score = score_karaoke_pitch(f_est, 440.0)
+        assert abs(cents) < 15.0
+        assert score > 90.0
+        assert "yinPitch" in KARAOKE_HTML
+
+    @pytest.mark.asyncio
+    async def test_3_7_time_capsule_and_3_8_listening_badges(self):
+        db = DatabaseManager(db_path=":memory:", migration_mode="sqlite_fallback")
+        await db.initialise()
+
+        # Seed 10 completed late-night bass/nightcore tracks in 2025-12-10
+        for i in range(10):
+            tr = Track(title=f"Bass Nightcore Track {i}", url=f"https://yt.com/tc{i}", duration=180)
+            await db.record_track_played(777, 501, tr, duration_played=180, completed=True, skipped=False)
+        # Backdate rows to 2025-12-10 01:30:00 for Time Capsule & Night Owl verification
+        async with db._sqlite_connect() as conn:
+            await conn.execute("UPDATE history SET played_at = '2025-12-10 01:30:00' WHERE guild_id = 777")
+            await conn.commit()
+
+        tracks, s_str, e_str = await db.get_time_capsule_tracks(777, target_date="2025-12-10", window_days=7)
+        assert len(tracks) == 10
+        assert s_str <= "2025-12-10" <= e_str
+
+        badges = await db.get_user_badges(777, 501)
+        badge_ids = {b["id"] for b in badges}
+        assert {"resident_dj", "audiophile", "night_owl", "bass_addict", "speed_demon"}.issubset(badge_ids)
+
+        board = await db.get_badge_leaderboard(777)
+        assert board and board[0]["user_id"] == 501 and board[0]["badge_count"] >= 5
+        await db.close()
+
+    def test_3_9_glicko2_rating_update(self):
+        from quiz.glicko2 import Glicko2Registry
+
+        reg = Glicko2Registry()
+        w, l = reg.record_match(winner_id=1, loser_id=2)
+        assert w.rating > 1500.0
+        assert l.rating < 1500.0
+        assert w.rd < 350.0 and l.rd < 350.0
+        assert 0.0 < w.volatility < 0.5
+        assert reg.leaderboard()[0].user_id == 1
+
+    def test_3_10_schulze_condorcet_wikipedia_benchmark(self):
+        from party.voting import solve_schulze_beatpath
+
+        # Canonical 5-candidate (A=0, B=1, C=2, D=3, E=4) Wikipedia Schulze benchmark:
+        # 5: A>C>B>E>D, 5: A>D>E>C>B, 8: B>E>D>A>C, 3: C>A>B>E>D,
+        # 7: C>A>E>B>D, 2: C>B>A>D>E, 7: D>C>E>B>A, 8: E>B>A>D>C
+        # Expected exact Schulze ranking: E (4) > A (0) > C (2) > B (1) > D (3)
+        ballots = (
+            [[0, 2, 1, 4, 3]] * 5
+            + [[0, 3, 4, 2, 1]] * 5
+            + [[1, 4, 3, 0, 2]] * 8
+            + [[2, 0, 1, 4, 3]] * 3
+            + [[2, 0, 4, 1, 3]] * 7
+            + [[2, 1, 0, 3, 4]] * 2
+            + [[3, 2, 4, 1, 0]] * 7
+            + [[4, 1, 0, 3, 2]] * 8
+        )
+        ranking, _, _ = solve_schulze_beatpath(5, ballots)
+        assert ranking == [4, 0, 2, 1, 3]
+
+    def test_3_11_crowd_hype_meter_and_3_12_mystery_dj(self):
+        from dashboard.service import DashboardService
+        from party.modes import CrowdHypeMeter
+        from utils.embeds import now_playing_embed, queue_embed
+
+        # 3.11 Hype Meter exponential decay + peak banger tagging
+        hype = CrowdHypeMeter(decay_lambda=0.05, peak_threshold=85.0)
+        t0 = 1000.0
+        for step in range(18):
+            hype.record_event("reaction", track_title="Server Anthem", now=t0 + step * 0.4)
+        assert hype.current_score(now=t0 + 7.2) > 85.0
+        assert "Server Anthem" in hype.certified_bangers
+        assert hype.embed_glow_color(now=t0 + 7.2) == 0xFF2E63
+        # Decays over time
+        assert hype.current_score(now=t0 + 100.0) < hype.current_score(now=t0 + 7.2)
+
+        # 3.12 Mystery DJ masks requester in embeds & dashboard while preserving Track metadata
+        player = GuildPlayer(888)
+        player.mystery_dj = True
+        tr = Track(title="Secret Song", url="https://yt.com/sec", duration=180, requested_by_id=99, requested_by_name="Alice")
+        player.now_playing = tr
+        player._queue.append(Track(title="Queued Secret", url="https://yt.com/qsec", duration=200, requested_by_id=77, requested_by_name="Bob"))
+
+        np_emb = now_playing_embed(player)
+        assert any("Mystery DJ" in f.value for f in np_emb.fields)
+        assert not any("Alice" in f.value for f in np_emb.fields)
+
+        q_emb = queue_embed(player)
+        assert "Mystery DJ" in (q_emb.description or "")
+        assert "Bob" not in (q_emb.description or "")
+
+        bot = MagicMock()
+        bot.get_guild.return_value = MagicMock(name="Guild", voice_client=None)
+        bot.get_player.return_value = player
+        bot.db = None
+        bot.party = None
+        state = DashboardService(bot).get_guild_state(888)
+        assert state["now_playing"]["requested_by"] == "🎭 Mystery DJ"
+        assert state["queue"][0]["requested_by"] == "🎭 Mystery DJ"
+        assert tr.requested_by_name == "Alice"  # True requester preserved server-side
+
+    @pytest.mark.asyncio
+    async def test_domain3_command_cap_strictly_100(self):
+        import main
+        from discord.ext import commands as dcommands
+
+        bot = dcommands.Bot(command_prefix="!", intents=discord.Intents.default())
+        for cog_name in main._COGS:
+            mod = __import__(cog_name, fromlist=["setup"])
+            await mod.setup(bot)
+        cmds = bot.tree.get_commands()
+        assert len(cmds) == 100, f"Expected strictly 100 top-level commands, got {len(cmds)}"
+        quiz_grp = next(c for c in cmds if c.name == "quiz")
+        assert {"tournament", "rating", "aux", "soundboard", "vote", "hype", "mysterydj", "karaoke"}.issubset(
+            {s.name for s in quiz_grp.commands}
+        )
+        radio_grp = next(c for c in cmds if c.name == "radio")
+        assert "broadcast" in {s.name for s in radio_grp.commands}
+        analytics_grp = next(c for c in cmds if c.name == "analytics")
+        assert {"timecapsule", "badges"}.issubset({s.name for s in analytics_grp.commands})
+

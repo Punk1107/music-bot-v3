@@ -5,16 +5,22 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Optional
 
 import discord
 from discord import app_commands
 from discord.ext import commands
 
+import config
 from core.i18n import get_locale, t
 from quiz.engine import QuizSession
+from quiz.glicko2 import (
+    Glicko2Registry,
+    QuizTournamentBracket,
+    TRICK_AUDIO_FILTERS,
+)
 from quiz.views import QuizQuestionView
-from utils.embeds import error_embed, info_embed
+from utils.embeds import error_embed, info_embed, success_embed
 
 if TYPE_CHECKING:
     from main import MusicBot
@@ -28,6 +34,13 @@ class QuizCog(commands.Cog, name="Quiz"):
     def __init__(self, bot: "MusicBot") -> None:
         self.bot = bot
         self._active_sessions: dict[int, QuizSession] = {}
+        self._glicko: dict[int, Glicko2Registry] = {}
+        self._tournaments: dict[int, QuizTournamentBracket] = {}
+
+    def _get_glicko(self, guild_id: int) -> Glicko2Registry:
+        if guild_id not in self._glicko:
+            self._glicko[guild_id] = Glicko2Registry()
+        return self._glicko[guild_id]
 
     quiz_group = app_commands.Group(name="quiz", description="Interactive Blind Music Quiz game")
 
@@ -288,6 +301,309 @@ class QuizCog(commands.Cog, name="Quiz"):
         )
         embed.set_footer(text="MySQL 8.0+ Persistent Leaderboard • Music Bot Gen 5.0")
         await interaction.followup.send(embed=embed)
+
+    # ── Gen 6.0 Feature 3.2: Blind Music Quiz 2.0 Tournament Engine ──────────
+
+    @quiz_group.command(name="tournament", description="3.2 Start or view a Blind Music Quiz 2.0 single-elimination bracket")
+    @app_commands.describe(
+        trick="Trick audio filter for bracket rounds (normal, reverse, nightcore15, bandpass)",
+        action="start (seed active VC listeners) or status",
+    )
+    @app_commands.choices(
+        trick=[
+            app_commands.Choice(name="Normal Audio", value="normal"),
+            app_commands.Choice(name="🔄 Reverse PCM (areverse)", value="reverse"),
+            app_commands.Choice(name="⚡ 1.5x Nightcore", value="nightcore15"),
+            app_commands.Choice(name="📻 Radio Bandpass", value="bandpass"),
+        ],
+        action=[
+            app_commands.Choice(name="Start New Bracket", value="start"),
+            app_commands.Choice(name="View Current Bracket", value="status"),
+        ],
+    )
+    async def quiz_tournament(
+        self,
+        interaction: discord.Interaction,
+        action: str = "start",
+        trick: str = "normal",
+    ) -> None:
+        await interaction.response.defer()
+        gid = interaction.guild_id
+        if not gid:
+            return
+        if action == "status":
+            br = self._tournaments.get(gid)
+            if not br:
+                await interaction.followup.send(embed=info_embed("Tournament", "No active tournament. Use `/quiz tournament start`."), ephemeral=True)
+                return
+        else:
+            member = interaction.user
+            vc = interaction.guild.voice_client if interaction.guild else None
+            ch = (vc.channel if vc and vc.channel else (member.voice.channel if isinstance(member, discord.Member) and member.voice else None))
+            players = [m.id for m in ch.members if not m.bot] if ch else [interaction.user.id]
+            br = QuizTournamentBracket(players, trick_mode=trick)
+            self._tournaments[gid] = br
+
+        lines = [
+            f"**Players:** `{len(br.players)}` · **Byes:** `{br.byes}` (`2^⌈log₂ P⌉ − P`)",
+            f"**Round:** `{br.round_num}` · **Trick Filter:** `{br.trick_mode}` (`{TRICK_AUDIO_FILTERS[br.trick_mode] or 'none'}`)",
+            f"**Steal Mode:** `3.0s secondary buzzer enabled`\n",
+        ]
+        for m in br.matches:
+            if m.round_num != br.round_num:
+                continue
+            opp = f"<@{m.player_b}>" if m.player_b else "*BYE*"
+            win_str = f" → 🏆 <@{m.winner}>" if m.winner else ""
+            lines.append(f"`M{m.match_id}` <@{m.player_a}> vs {opp}{win_str}")
+        if br.champion:
+            lines.append(f"\n🏆 **Champion:** <@{br.champion}>")
+        await interaction.followup.send(
+            embed=discord.Embed(title="🏆 Blind Music Quiz 2.0 Tournament", description="\n".join(lines), color=0xF1C40F)
+        )
+
+    # ── Gen 6.0 Feature 3.9: Glicko-2 Skill Rating Engine ────────────────────
+
+    @quiz_group.command(name="rating", description="3.9 View Glicko-2 skill rating (μ, φ, σ) & rated leaderboard")
+    @app_commands.describe(user="Optional player to inspect")
+    async def quiz_rating(self, interaction: discord.Interaction, user: Optional[discord.Member] = None) -> None:
+        await interaction.response.defer(ephemeral=True)
+        gid = interaction.guild_id
+        if not gid:
+            return
+        reg = self._get_glicko(gid)
+        if user:
+            p = reg.get(user.id)
+            desc = (
+                f"**Player:** {user.mention}\n"
+                f"**Rating (μ):** `{p.rating:.1f}` ± `{p.rd:.1f}` (RD φ)\n"
+                f"**Volatility (σ):** `{p.volatility:.4f}`\n"
+                f"**Record:** `{p.wins}W / {max(0, p.games_played - p.wins)}L`"
+            )
+            await interaction.followup.send(embed=info_embed("📈 Glicko-2 Skill Profile", desc), ephemeral=True)
+            return
+        top = reg.leaderboard(limit=10)
+        if not top:
+            await interaction.followup.send(embed=info_embed("📈 Glicko-2 Ratings", "No rated quiz matches played yet."), ephemeral=True)
+            return
+        lines = [
+            f"`#{i}` <@{p.user_id}> — **`{p.rating:.0f}`** `±{p.rd:.0f}` (σ=`{p.volatility:.3f}`, {p.wins}W/{p.games_played}G)"
+            for i, p in enumerate(top, 1)
+        ]
+        await interaction.followup.send(embed=info_embed("📈 Glicko-2 Quiz Leaderboard", "\n".join(lines)), ephemeral=True)
+
+    # ── Gen 6.0 Feature 3.1: "Pass the Aux" Party Turn Rotation ──────────────
+
+    @quiz_group.command(name="aux", description="3.1 Pass the Aux circular party turn rotation FSM")
+    @app_commands.choices(action=[
+        app_commands.Choice(name="▶️ Start Aux Rotation", value="start"),
+        app_commands.Choice(name="⏭️ Pass Aux Token", value="pass"),
+        app_commands.Choice(name="📋 Status", value="status"),
+        app_commands.Choice(name="⏹️ Stop Aux Mode", value="stop"),
+    ])
+    async def quiz_aux(self, interaction: discord.Interaction, action: str = "status") -> None:
+        await interaction.response.defer()
+        party = getattr(self.bot, "party", None)
+        if party is None or not interaction.guild_id:
+            await interaction.followup.send(embed=error_embed("Unavailable", "PartyHub not initialized."), ephemeral=True)
+            return
+        pst = party.get_guild(interaction.guild_id)
+        if action == "start":
+            vc = interaction.guild.voice_client if interaction.guild else None
+            member = interaction.user
+            ch = (vc.channel if vc and vc.channel else (member.voice.channel if isinstance(member, discord.Member) and member.voice else None))
+            listeners = [m.id for m in ch.members if not m.bot] if ch else [interaction.user.id]
+            holder = pst.aux.start(listeners)
+            await interaction.followup.send(
+                embed=success_embed("🎧 Pass the Aux Started", f"Aux Token granted to <@{holder}>! ({len(listeners)} listener(s) in ring)")
+            )
+        elif action == "pass":
+            nxt = pst.aux.advance_turn()
+            if nxt:
+                await interaction.followup.send(embed=success_embed("🎧 Aux Passed", f"Aux Token handed off to <@{nxt}>!"))
+            else:
+                await interaction.followup.send(embed=info_embed("Pass the Aux", "Aux mode is not active."), ephemeral=True)
+        elif action == "stop":
+            pst.aux.stop()
+            await interaction.followup.send(embed=success_embed("🎧 Pass the Aux Stopped", "Everyone can queue freely again."))
+        else:
+            if not pst.aux.is_active:
+                await interaction.followup.send(embed=info_embed("🎧 Pass the Aux", "Aux Mode is currently **OFF**."), ephemeral=True)
+                return
+            ring = " ➔ ".join(f"<@{u}>" for u in pst.aux.order())
+            await interaction.followup.send(
+                embed=info_embed("🎧 Pass the Aux Status", f"**Current Holder:** <@{pst.aux.current_holder()}>\n**Order:** {ring}")
+            )
+
+    # ── Gen 6.0 Feature 3.3: Live Crowd Soundboard Overlays ──────────────────
+
+    @quiz_group.command(name="soundboard", description="3.3 Inject a live synthesized crowd SFX overlay without interrupting music")
+    @app_commands.choices(sfx=[
+        app_commands.Choice(name="📯 Airhorn", value="airhorn"),
+        app_commands.Choice(name="👏 Applause", value="applause"),
+        app_commands.Choice(name="🥁 Drumroll", value="drumroll"),
+        app_commands.Choice(name="🔔 Ding", value="ding"),
+        app_commands.Choice(name="💥 Bass Drop", value="bassdrop"),
+        app_commands.Choice(name="💿 Vinyl Scratch", value="scratch"),
+    ])
+    async def quiz_soundboard(self, interaction: discord.Interaction, sfx: str) -> None:
+        await interaction.response.defer(ephemeral=True)
+        party = getattr(self.bot, "party", None)
+        if party is None or not interaction.guild_id:
+            await interaction.followup.send(embed=error_embed("Unavailable", "PartyHub not initialized."), ephemeral=True)
+            return
+        pst = party.get_guild(interaction.guild_id)
+        frames = pst.soundboard.enqueue_sfx(sfx)
+        player = self.bot.get_player(interaction.guild_id)
+        pst.hype.record_event("soundboard", track_title=(player.now_playing.title if player.now_playing else None))
+        await interaction.followup.send(
+            embed=success_embed("🔊 Live Soundboard Overlay", f"Injected **`{sfx}`** (`{frames * 20} ms` PCM overlay mixed live)."),
+            ephemeral=True,
+        )
+
+    # ── Gen 6.0 Features 3.4 (Quadratic) & 3.10 (Schulze Ranked-Choice) ──────
+
+    @quiz_group.command(name="vote", description="3.4 Quadratic Voting & 3.10 Schulze Beatpath Ranked-Choice Consensus")
+    @app_commands.describe(
+        mode="quadratic (Σv² ≤ B) or ranked (Schulze Beatpath Condorcet)",
+        options="Comma-separated options to start a new poll (e.g. 'Rock,Lo-Fi,EDM')",
+        choice="Option # (1-based) for quadratic OR comma-separated rank order (e.g. '2,1,3') for ranked",
+        votes="Number of quadratic votes to allocate (cost = votes²)",
+    )
+    @app_commands.choices(mode=[
+        app_commands.Choice(name="⚖️ Quadratic Voting (Σv² ≤ 16)", value="quadratic"),
+        app_commands.Choice(name="🗳️ Schulze Ranked-Choice (Beatpath)", value="ranked"),
+    ])
+    async def quiz_vote(
+        self,
+        interaction: discord.Interaction,
+        mode: str = "quadratic",
+        options: Optional[str] = None,
+        choice: Optional[str] = None,
+        votes: int = 1,
+    ) -> None:
+        await interaction.response.defer()
+        party = getattr(self.bot, "party", None)
+        if party is None or not interaction.guild_id:
+            return
+        from party.voting import QuadraticVotingPoll, SchulzePoll
+
+        pst = party.get_guild(interaction.guild_id)
+        if mode == "quadratic":
+            if options:
+                opts = [o.strip() for o in options.split(",") if o.strip()][:10]
+                if len(opts) < 2:
+                    await interaction.followup.send(embed=error_embed("Need ≥2 Options", "Provide comma-separated options."), ephemeral=True)
+                    return
+                pst.quadratic_poll = QuadraticVotingPoll(opts, budget=16)
+                listing = "\n".join(f"`{i}.` {o}" for i, o in enumerate(opts, 1))
+                await interaction.followup.send(
+                    embed=info_embed("⚖️ Quadratic Voting Poll Started (Budget B=16)", f"{listing}\n\nVote with `/quiz vote mode:quadratic choice:<#> votes:<v>` (cost = `v²`).")
+                )
+                return
+            poll = pst.quadratic_poll
+            if not poll:
+                await interaction.followup.send(embed=info_embed("Quadratic Poll", "No active poll. Start one with `options:`."), ephemeral=True)
+                return
+            if choice:
+                try:
+                    idx = int(choice.strip()) - 1
+                except ValueError:
+                    await interaction.followup.send(embed=error_embed("Invalid Option", "Use 1-based option number."), ephemeral=True)
+                    return
+                ok, msg = poll.cast_vote(interaction.user.id, idx, votes)
+                if not ok:
+                    await interaction.followup.send(embed=error_embed("Budget Exceeded", msg), ephemeral=True)
+                    return
+            tally = "\n".join(f"`#{i+1}` **{lbl}** — `{v}` votes" for i, (_, lbl, v) in enumerate(poll.tally()))
+            await interaction.followup.send(embed=info_embed("⚖️ Quadratic Voting Standings", tally))
+        else:
+            if options:
+                opts = [o.strip() for o in options.split(",") if o.strip()][:10]
+                if len(opts) < 2:
+                    await interaction.followup.send(embed=error_embed("Need ≥2 Options", "Provide comma-separated options."), ephemeral=True)
+                    return
+                pst.schulze_poll = SchulzePoll(opts)
+                listing = "\n".join(f"`{i}.` {o}" for i, o in enumerate(opts, 1))
+                await interaction.followup.send(
+                    embed=info_embed("🗳️ Schulze Condorcet Ranked-Choice Poll", f"{listing}\n\nSubmit ranked order with `/quiz vote mode:ranked choice:2,1,3`.")
+                )
+                return
+            spoll = pst.schulze_poll
+            if not spoll:
+                await interaction.followup.send(embed=info_embed("Schulze Poll", "No active ranked poll. Start one with `options:`."), ephemeral=True)
+                return
+            if choice:
+                try:
+                    ranks = [int(x.strip()) - 1 for x in choice.split(",") if x.strip()]
+                except ValueError:
+                    await interaction.followup.send(embed=error_embed("Invalid Ballot", "Use comma-separated numbers like `2,1,3`."), ephemeral=True)
+                    return
+                ok, msg = spoll.submit_ballot(interaction.user.id, ranks)
+                if not ok:
+                    await interaction.followup.send(embed=error_embed("Invalid Ballot", msg), ephemeral=True)
+                    return
+            res = "\n".join(f"`#{i+1}` **{lbl}** (`{wins}` beatpath wins)" for i, (_, lbl, wins) in enumerate(spoll.results()))
+            await interaction.followup.send(embed=info_embed("🗳️ Schulze Beatpath Consensus Ranking", res))
+
+    # ── Gen 6.0 Feature 3.11: Live Crowd Hype Meter ──────────────────────────
+
+    @quiz_group.command(name="hype", description="3.11 Inspect Live Crowd Hype Meter H(t) & Certified Server Bangers")
+    async def quiz_hype(self, interaction: discord.Interaction) -> None:
+        await interaction.response.defer()
+        party = getattr(self.bot, "party", None)
+        if party is None or not interaction.guild_id:
+            return
+        hype = party.get_guild(interaction.guild_id).hype
+        score = hype.current_score()
+        filled = int(round((score / 100.0) * 16))
+        bar = f"`[{'█' * filled}{'░' * (16 - filled)}]`"
+        bangers = "\n".join(f"• {b}" for b in hype.certified_bangers[-5:]) or "*None yet — push H(t) > 85!*"
+        embed = discord.Embed(
+            title="🔥 Live Crowd Hype Meter",
+            description=(
+                f"**Hype Score H(t):** `{score:.1f} / 100` {bar}\n"
+                f"**Vibe Tier:** {hype.tier_label()}\n"
+                f"**Zero-Skip Streak:** `{hype.zero_skip_streak}`\n\n"
+                f"**🏆 Certified Server Bangers:**\n{bangers}"
+            ),
+            color=hype.embed_glow_color(),
+        )
+        await interaction.followup.send(embed=embed)
+
+    # ── Gen 6.0 Feature 3.12: Anonymous "Mystery DJ" Blind Queue Mode ────────
+
+    @quiz_group.command(name="mysterydj", description="3.12 Toggle Anonymous Mystery DJ blind queue mode (masks requesters)")
+    @app_commands.describe(enabled="Enable or disable Mystery DJ mode (blank to toggle)")
+    async def quiz_mysterydj(self, interaction: discord.Interaction, enabled: Optional[bool] = None) -> None:
+        await interaction.response.defer()
+        if not interaction.guild_id:
+            return
+        player = self.bot.get_player(interaction.guild_id)
+        player.mystery_dj = (not player.mystery_dj) if enabled is None else enabled
+        party = getattr(self.bot, "party", None)
+        if party is not None:
+            party.get_guild(interaction.guild_id).mystery.enabled = player.mystery_dj
+        state = "**ENABLED** 🎭 (requesters hidden until tracks finish)" if player.mystery_dj else "**DISABLED** (requesters visible)"
+        await interaction.followup.send(embed=success_embed("🎭 Mystery DJ Mode", f"Anonymous Blind Queue Mode is now {state}."))
+
+    # ── Gen 6.0 Feature 3.6: Offline Karaoke Sing-Along Pitch Scorer ─────────
+
+    @quiz_group.command(name="karaoke", description="3.6 Open the local Offline Browser Web Audio YIN Karaoke Pitch Scorer")
+    async def quiz_karaoke(self, interaction: discord.Interaction) -> None:
+        await interaction.response.defer(ephemeral=True)
+        host = getattr(config, "WEB_HOST", "127.0.0.1")
+        if host == "0.0.0.0":
+            host = "localhost"
+        port = getattr(config, "WEB_PORT", 8080)
+        url = f"http://{host}:{port}/karaoke"
+        await interaction.followup.send(
+            embed=info_embed(
+                "🎤 Offline Karaoke YIN Pitch Scorer",
+                f"Open your local browser pitch tracker:\n**{url}**\n\n"
+                f"Runs 100% locally via Web Audio API YIN Difference Function `d'_t(τ)` & Gaussian cent scoring — zero audio uploaded.",
+            ),
+            ephemeral=True,
+        )
 
 
 async def setup(bot: "MusicBot") -> None:

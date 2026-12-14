@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import logging
 from datetime import date, timedelta
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Optional
 
 import discord
 from discord import app_commands
@@ -661,6 +661,89 @@ class AnalyticsCog(commands.Cog, name="Analytics"):
         embed.add_field(name="🔎 Fuzzy Index (2.9)", value=f"`{st.fuzzy.size}` indexed titles", inline=True)
         embed.add_field(name="🎵 Cached Profiles", value=f"`{len(intel._profile_cache)}` tracks", inline=True)
         await interaction.followup.send(embed=embed, ephemeral=True)
+
+    # ── Gen 6.0 Feature 3.7: Server Music Time Capsule ────────────────────────
+
+    @analytics.command(
+        name="timecapsule",
+        description="⏳ 3.7 Recreate a nostalgic playlist from 'this week last year' (or custom date)",
+    )
+    @app_commands.describe(
+        date="Optional anchor date YYYY-MM-DD (defaults to 1 year ago today)",
+        enqueue="Add discovered Time Capsule tracks to the queue (default: False)",
+    )
+    async def analytics_timecapsule(
+        self,
+        interaction: discord.Interaction,
+        date: Optional[str] = None,
+        enqueue: bool = False,
+    ) -> None:
+        await interaction.response.defer(thinking=True)
+        tracks, start_str, end_str = await self.bot.db.get_time_capsule_tracks(
+            interaction.guild_id,
+            target_date=date,
+            window_days=7,
+            limit=12,
+        )
+        if not tracks:
+            await interaction.followup.send(
+                f"⏳ No server history found between `{start_str}` and `{end_str}`.",
+                ephemeral=True,
+            )
+            return
+
+        added = 0
+        if enqueue:
+            player = self.bot.get_player(interaction.guild_id)
+            for tr in tracks:
+                tr.requested_by_id = interaction.user.id
+                tr.requested_by_name = "Time Capsule"
+                await player.enqueue(tr)
+                added += 1
+
+        lines = [f"`{i}.` [{tr.short_title}]({tr.url}) `{tr.duration_str}`" for i, tr in enumerate(tracks, 1)]
+        embed = discord.Embed(
+            title=f"⏳ Server Music Time Capsule ({start_str} → {end_str})",
+            description="\n".join(lines),
+            color=0xE67E22,
+        )
+        if added:
+            embed.set_footer(text=f"Enqueued {added} nostalgic track(s)!")
+        await interaction.followup.send(embed=embed)
+
+    # ── Gen 6.0 Feature 3.8: Gamified Server Listening Badges & Leaderboards ──
+
+    @analytics.command(
+        name="badges",
+        description="🏅 3.8 View earned SQL listening milestone badges & server leaderboard",
+    )
+    @app_commands.describe(user="Optional member to inspect (omit for server badge leaderboard)")
+    async def analytics_badges(
+        self,
+        interaction: discord.Interaction,
+        user: Optional[discord.Member] = None,
+    ) -> None:
+        await interaction.response.defer()
+        if user:
+            badges = await self.bot.db.get_user_badges(interaction.guild_id, user.id)
+            desc = (
+                "\n".join(f"**{b['name']}** — *{b['desc']}*" for b in badges)
+                if badges else "No badges earned yet — keep listening to unlock Night Owl DJ, Bass Addict, Audiophile & Speed Demon!"
+            )
+            embed = discord.Embed(title=f"🏅 {user.display_name}'s Listening Badges", description=desc, color=0xF1C40F)
+            await interaction.followup.send(embed=embed)
+            return
+
+        board = await self.bot.db.get_badge_leaderboard(interaction.guild_id, limit=10)
+        if not board:
+            await interaction.followup.send("No listening history recorded yet for badges.", ephemeral=True)
+            return
+        lines = []
+        for idx, row in enumerate(board, 1):
+            badge_icons = " ".join(b["name"].split()[0] for b in row["badges"]) or "—"
+            lines.append(f"`#{idx}` <@{row['user_id']}> — `{row['badge_count']}` badges ({badge_icons}) · `{row['plays']}` plays")
+        embed = discord.Embed(title="🏅 Server Listening Badges Leaderboard", description="\n".join(lines), color=0xF1C40F)
+        await interaction.followup.send(embed=embed)
 
 
 async def setup(bot: "MusicBot") -> None:
