@@ -195,6 +195,10 @@ class MusicBot(commands.Bot):
         from core.cluster import HARuntimeHub
         self.ha: HARuntimeHub = HARuntimeHub(self)
 
+        # ── Gen 6.0 Domain 8: LocalFlow Visual Automation Engine ─────────────
+        from localflow import LocalFlowHub
+        self.localflow: LocalFlowHub = LocalFlowHub(self)
+
         # ── Background task tracker ───────────────────────────────────────────
         self._background_tasks: set[asyncio.Task] = set()
 

@@ -1325,3 +1325,75 @@ class TestGen6Domain5DashboardV3:
 
             bad = await client.post("/api/v1/guild/111/trigger", json={"action": "unknown_op"})
             assert bad.status == 400
+
+
+    @pytest.mark.asyncio
+    async def test_localflow_endpoints_and_offline_canvas(self, mock_bot, tmp_path, monkeypatch):
+        """Gen 6.0 Domain 8: LocalFlow REST, HMAC-SHA256 webhook & offline Canvas Editor."""
+        monkeypatch.setattr(config, "API_SECRET", "")
+        from localflow import LocalFlowHub, sign_hmac_webhook
+
+        mock_bot.localflow = LocalFlowHub(mock_bot, data_dir=tmp_path)
+        svc = DashboardService(mock_bot)
+        ws_mgr = DashboardWebSocketManager(svc)
+        router = DashboardRouter(svc, ws_mgr)
+
+        app = web.Application()
+        router.register_routes(app)
+
+        # Verify offline Visual Node Editor is bundled inline with zero CDNs
+        html = render_dashboard_html(port=8080, api_secret="")
+        assert "localflow-canvas" in html
+        assert "LocalFlowCanvasEditor" in html
+        assert "sugiyamaAutoLayout" in html
+
+        async with TestClient(TestServer(app)) as client:
+            # 8.20 Templates gallery
+            tpl_resp = await client.get("/api/v1/flow/templates")
+            assert tpl_resp.status == 200
+            tpl_json = await tpl_resp.json()
+            assert len(tpl_json["templates"]) == 6
+
+            # Save workflow with HMAC secret + AssertNode
+            bp_payload = {
+                "flow_id": "hook_flow_1",
+                "name": "Webhook Test",
+                "webhook_secret": "hmac_secret_123",
+                "nodes": [
+                    {"id": "t", "type": "WebhookTrigger"},
+                    {"id": "a", "type": "AssertNode", "params": {"expect": "$json.bpm > 100"}},
+                ],
+                "edges": [{"source": "t", "target": "a"}],
+                "test_fixtures": [{"name": "ok", "input": {"bpm": 128}}],
+            }
+            save_resp = await client.post("/api/v1/flow/111/save", json=bp_payload)
+            assert save_resp.status == 200
+
+            # 8.7 HMAC-SHA256 webhook: reject bad signature, accept valid signature
+            body_bytes = b'{"bpm": 128}'
+            bad_hook = await client.post(
+                "/api/v1/flow/hook_flow_1/hook",
+                data=body_bytes,
+                headers={"X-LocalFlow-Signature": "sha256=deadbeef"},
+            )
+            assert bad_hook.status == 401
+
+            good_sig = sign_hmac_webhook("hmac_secret_123", body_bytes)
+            ok_hook = await client.post(
+                "/api/v1/flow/hook_flow_1/hook",
+                data=body_bytes,
+                headers={"X-LocalFlow-Signature": good_sig},
+            )
+            assert ok_hook.status == 200
+            assert (await ok_hook.json())["success"] is True
+
+            # 8.37 Profile heatmap + offline SVG flamegraph
+            prof_resp = await client.get("/api/v1/flow/hook_flow_1/profile")
+            assert prof_resp.status == 200
+            prof_json = await prof_resp.json()
+            assert "<svg" in prof_json["flamegraph_svg"]
+
+            # 8.40 Unit test verify endpoint
+            ver_resp = await client.post("/api/v1/flow/hook_flow_1/verify")
+            assert ver_resp.status == 200
+            assert (await ver_resp.json())["all_passed"] is True

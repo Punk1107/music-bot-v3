@@ -3581,3 +3581,204 @@ class TestPhase5ServerAutomationAndGovernance:
         assert len(cmds) == 100
         dj_grp = next(c for c in cmds if c.name == "djset")
         assert {"drain", "hotreload"}.issubset({s.name for s in dj_grp.commands})
+
+
+    @pytest.mark.asyncio
+    async def test_gen6_domain8_localflow_automation_engine(self, tmp_path):
+        """Gen 6.0 Domain 8: Comprehensive verification of LocalFlow (8.1 - 8.40) + 100-command cap."""
+        from datetime import date, datetime, timezone
+        import discord
+        from discord.ext import commands as dcommands
+        import main
+        from localflow import (
+            ConversationWizardState,
+            CronEvaluator,
+            FlowEdge,
+            FlowNode,
+            LocalFlowHub,
+            MathNodeOps,
+            P2Quantile,
+            PriorityFlowQueue,
+            QuorumGateState,
+            SafeExpressionEvaluator,
+            ScopedSecretsVault,
+            WorkflowBlueprint,
+            compute_noaa_solar_times,
+            diff_workflows,
+            run_etl_node,
+            sign_hmac_webhook,
+            topological_sort_kahn,
+            validate_readonly_sql,
+            verify_hmac_webhook,
+        )
+
+        hub = LocalFlowHub(bot=None, data_dir=tmp_path / "flows")
+
+        # 8.1 Kahn's Topological Sort + Cycle Guard
+        cyclic = WorkflowBlueprint(
+            flow_id="cyc", guild_id=100, name="Cyclic",
+            nodes=[FlowNode(id="a", type="Trigger"), FlowNode(id="b", type="IF")],
+            edges=[FlowEdge(source="a", target="b"), FlowEdge(source="b", target="a")],
+        )
+        with pytest.raises(ValueError):
+            topological_sort_kahn(cyclic)
+
+        # 8.4 / 8.5 Event Bus + 8.39 Pub/Sub Signal Bus
+        seen_events = []
+        async def _on_ev(gid, payload):
+            seen_events.append((gid, payload))
+        hub.event_bus.subscribe("OnTrackStart", _on_ev)
+        assert await hub.event_bus.emit("OnTrackStart", 100, {"bpm": 135}) == 1
+        assert len(seen_events) == 1
+
+        seen_sigs = []
+        async def _on_sig(gid, topic, payload):
+            seen_sigs.append((gid, topic, payload))
+        hub.signals.subscribe("guild.vibe.changed", _on_sig)
+        assert await hub.signals.emit_signal(100, "guild.vibe.changed", {"vibe": "party"}) == 1
+        assert seen_sigs[0][1] == "guild.vibe.changed"
+
+        # 8.6 5-Field Cron Evaluator + NOAA Solar Hour-Angle Equation
+        assert CronEvaluator.matches("*/15 18-23 * * 1-5", datetime(2026, 12, 14, 18, 30, tzinfo=timezone.utc)) is True
+        solar = compute_noaa_solar_times(13.7563, 100.5018, date(2026, 6, 21))
+        assert 10.0 < solar["daylight_hours"] < 14.0
+
+        # 8.7 HMAC-SHA256 Signed Webhook Verification
+        sig = sign_hmac_webhook("topsecret", b'{"bpm":140}')
+        assert verify_hmac_webhook("topsecret", b'{"bpm":140}', sig) is True
+        assert verify_hmac_webhook("wrong", b'{"bpm":140}', sig) is False
+
+        # 8.8 Sandboxed Safe Expression Engine (Zero RCE)
+        assert SafeExpressionEvaluator.evaluate("$json.track.bpm > 130", {"json": {"track": {"bpm": 140}}}) is True
+        with pytest.raises(ValueError):
+            SafeExpressionEvaluator.evaluate("__import__('os').system('echo x')", {})
+        with pytest.raises(ValueError):
+            SafeExpressionEvaluator.evaluate("().__class__.__mro__", {})
+
+        # 8.11 Continuous Token-Bucket Rate-Limiter
+        assert hub.rate_limiter.allow("tb1", cost=3.0, now=10.0) is True
+        assert hub.rate_limiter.allow("tb1", cost=3.0, now=10.0) is False
+        assert hub.rate_limiter.allow("tb1", cost=1.0, now=12.0) is True
+
+        # 8.14 KV Store + ReadOnlySQLQuery Guard
+        hub.kv.set(100, "counter", 5, ttl=60.0)
+        assert hub.kv.increment(100, "counter", 2) == 7.0
+        assert validate_readonly_sql("SELECT title FROM history LIMIT 5").startswith("SELECT")
+        with pytest.raises(ValueError):
+            validate_readonly_sql("DROP TABLE history")
+
+        # 8.20 Built-In Templates + 8.18 Dry-Run + 8.19 Export/Import SHA-256 + Diff
+        bp = hub.install_template(100, "smart_bpm_energy")
+        assert bp is not None
+        dry = await hub.engine.execute(bp, {"bpm": 142}, dry_run=True)
+        assert dry.status == "dry_run" and len(dry.traces) >= 3
+        exported = bp.export_json()
+        ok_imp, bp2, _ = WorkflowBlueprint.import_json(exported)
+        assert ok_imp is True and bp2 is not None and bp2.name == bp.name
+        assert diff_workflows(bp, bp2)["modified_nodes"] == []
+
+        # 8.24 Functional ETL (Map, Reduce, GroupBy, Join)
+        rows = [{"id": 1, "g": "a", "v": 10}, {"id": 2, "g": "a", "v": 20}, {"id": 3, "g": "b", "v": 5}]
+        assert run_etl_node("reduce", rows, {"field": "v", "agg": "sum"}, {}) == 35.0
+        assert len(run_etl_node("groupby", rows, {"key": "g"}, {})["a"]) == 2
+        joined = run_etl_node("join", [{"id": 1, "n": "x"}], {"right": [{"id": 1, "score": 99}], "key": "id", "how": "inner"}, {})
+        assert joined[0]["score"] == 99
+
+        # 8.26 Conversation Wizard FSM + 8.32 k-of-n Quorum Gate
+        wiz = ConversationWizardState("w1", 100, 1, [{"key": "vol", "prompt": "Vol?", "validate_regex": r"^\d+$"}])
+        ok_bad, _ = wiz.submit_input("abc")
+        assert ok_bad is False
+        ok_good, _ = wiz.submit_input("80")
+        assert ok_good is True and wiz.completed is True and wiz.answers["vol"] == "80"
+
+        gate = QuorumGateState("g1", required_k=2, eligible_approvers={1, 2, 3})
+        assert gate.vote(1, True) == "pending"
+        assert gate.vote(2, True) == "approved"
+
+        # 8.27 Priority Event Queue + Load Shedding
+        pq = PriorityFlowQueue(max_size=2, drop_policy="drop_oldest")
+        pq.enqueue("LOW", {"id": "low"})
+        pq.enqueue("CRITICAL", {"id": "crit"})
+        pq.enqueue("NORMAL", {"id": "norm"})
+        assert pq.dropped_count == 1
+        assert pq.dequeue()["id"] == "crit"
+
+        # 8.30 Scoped Secrets Vault (PBKDF2 + Authenticated Cipher + Auto-Redaction)
+        vault = ScopedSecretsVault("test-master", iterations=10_000)
+        vault.set_secret(100, "api_key", "super_secret_token_99")
+        assert vault.get_secret(100, "api_key") == "super_secret_token_99"
+        assert "[REDACTED_SECRET]" in vault.redact_text("Leak: super_secret_token_99!")
+
+        # 8.31 CEP Sliding Window + 8.35 Idempotency Guard
+        hub.cep.push_and_evaluate("skips:100", 1, window_seconds=120, threshold_count=3, now=10.0)
+        hub.cep.push_and_evaluate("skips:100", 1, window_seconds=120, threshold_count=3, now=20.0)
+        cep_res = hub.cep.push_and_evaluate("skips:100", 1, window_seconds=120, threshold_count=3, now=30.0)
+        assert cep_res["triggered"] is True
+        assert hub.idempotency.check_and_mark("f1", "ev1", now=10.0) is True
+        assert hub.idempotency.check_and_mark("f1", "ev1", now=20.0) is False
+
+        # 8.33 MathNode (Kalman, Z-Score, Entropy, Wilson, Alias, Spline)
+        assert len(MathNodeOps.execute("kalman", {"series": [1.0, 2.0, 1.5]})) == 3
+        assert MathNodeOps.execute("entropy", {"counts": [5, 5]}) == 1.0
+        assert MathNodeOps.execute("wilson", {"positives": 80, "total": 100}) > 0.7
+
+        # 8.34 Sandboxed Local File Node + Path Traversal Defense
+        hub.file_node.write(100, "playlist.json", {"tracks": ["A"]})
+        assert hub.file_node.read(100, "playlist.json")["tracks"] == ["A"]
+        with pytest.raises(PermissionError):
+            hub.file_node.read(100, "../../etc/passwd.json")
+
+        # 8.36 Transactional Saga Compensator (Reverse Topological Rollback) + 8.16 DLQ
+        saga_bp = WorkflowBlueprint(
+            flow_id="saga_test", guild_id=100, name="Saga Test",
+            nodes=[
+                FlowNode(
+                    id="step1", type="WorkflowState",
+                    params={"op": "set", "key": "state", "value": "changed"},
+                    compensate={"type": "WorkflowState", "params": {"op": "set", "key": "state", "value": "rolled_back"}},
+                ),
+                FlowNode(id="step2", type="MusicAction", params={"action": "FailSimulated", "message": "boom"}),
+            ],
+            edges=[FlowEdge(source="step1", target="step2")],
+        )
+        saga_rec = await hub.engine.execute(saga_bp, {})
+        assert saga_rec.status == "error"
+        assert saga_rec.compensated_nodes == ["step1"]
+        assert hub.kv.get(100, "state") == "rolled_back"
+        assert len(hub.engine.dlq) >= 1
+
+        # 8.37 P² Streaming Quantiles + Offline SVG Flamegraph + 8.17 Time-Travel History
+        q = P2Quantile(0.5)
+        for v in [10, 20, 30, 40, 50, 60, 70]:
+            q.update(v)
+        assert 20 <= q.value <= 60
+        svg = hub.engine.profiler.render_flamegraph_svg(dry.traces)
+        assert "<svg" in svg and "</svg>" in svg
+        assert len(hub.engine.get_run_history(limit=5)) >= 1
+
+        # 8.38 Deterministic A/B Traffic Splitter + 8.40 Unit Test Runner & AssertNode
+        b1 = hub.ab_splitter.assign(100, "autoplay_exp", 50)
+        assert b1 == hub.ab_splitter.assign(100, "autoplay_exp", 50)
+        assert_bp = WorkflowBlueprint(
+            flow_id="unit_assert", guild_id=100, name="Assert Flow",
+            nodes=[
+                FlowNode(id="t", type="ManualTrigger"),
+                FlowNode(id="a", type="AssertNode", params={"expect": "$json.val == 42"}),
+            ],
+            edges=[FlowEdge(source="t", target="a")],
+            test_fixtures=[{"name": "eq42", "input": {"val": 42}}],
+        )
+        vrep = await hub.engine.verify_workflow(assert_bp)
+        assert vrep["all_passed"] is True
+
+        # Strict Discord 100 top-level global slash command cap check
+        test_bot = dcommands.Bot(command_prefix="!", intents=discord.Intents.default())
+        for cog_name in main._COGS:
+            mod = __import__(cog_name, fromlist=["setup"])
+            await mod.setup(test_bot)
+        cmds = test_bot.tree.get_commands()
+        assert len(cmds) == 100
+        sch_grp = next(c for c in cmds if c.name == "schedule")
+        assert {"flow_list", "flow_template", "flow_test", "flow_verify", "flow_dlq", "macro"}.issubset(
+            {s.name for s in sch_grp.commands}
+        )
