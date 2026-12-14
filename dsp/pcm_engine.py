@@ -55,6 +55,8 @@ class PsychoacousticPCMTransformer(discord.AudioSource):
         original: discord.AudioSource,
         dsp_state: DSPState,
         is_dj_speaking: Optional[Callable[[], bool]] = None,
+        soundboard: Optional[object] = None,
+        broadcaster: Optional[object] = None,
     ) -> None:
         if not isinstance(original, discord.AudioSource):
             raise TypeError(f"expected AudioSource not {original.__class__.__name__}")
@@ -64,6 +66,8 @@ class PsychoacousticPCMTransformer(discord.AudioSource):
         self.original = original
         self.dsp = dsp_state
         self._is_dj_speaking = is_dj_speaking or (lambda: False)
+        self._soundboard = soundboard
+        self._broadcaster = broadcaster
 
         # Live voice ducking gain (1.2)
         self._duck_gain: float = 1.0
@@ -163,36 +167,42 @@ class PsychoacousticPCMTransformer(discord.AudioSource):
 
         # ── Fast-path bypass when no sample mutation is needed ───────────────
         apply_duck = self._duck_gain < 0.995
-        if not apply_duck and not need_phase_clamp:
-            return ret
+        if apply_duck or need_phase_clamp:
+            usable = (len(ret) // 4) * 4
+            if usable >= 4:
+                samples = array.array("h")
+                samples.frombytes(ret[:usable])
 
-        # ── Sample mutation (ducking gain + optional M/S phase guard clamp) ──
-        usable = (len(ret) // 4) * 4
-        if usable < 4:
-            return ret
-        samples = array.array("h")
-        samples.frombytes(ret[:usable])
+                g = self._duck_gain if apply_duck else 1.0
+                # If phase guard triggered (ρ_LR < -0.25), attenuate side channel S=(L-R)/2 to 35%
+                side_scale = 0.35 if need_phase_clamp else 1.0
 
-        g = self._duck_gain if apply_duck else 1.0
-        # If phase guard triggered (ρ_LR < -0.25), attenuate side channel S=(L-R)/2 to 35%
-        side_scale = 0.35 if need_phase_clamp else 1.0
+                if need_phase_clamp:
+                    for i in range(0, len(samples), 2):
+                        l_in = samples[i]
+                        r_in = samples[i + 1]
+                        mid = 0.5 * (l_in + r_in)
+                        side = 0.5 * (l_in - r_in) * side_scale
+                        l_out = int((mid + side) * g)
+                        r_out = int((mid - side) * g)
+                        samples[i] = 32767 if l_out > 32767 else (-32768 if l_out < -32768 else l_out)
+                        samples[i + 1] = 32767 if r_out > 32767 else (-32768 if r_out < -32768 else r_out)
+                else:
+                    for i in range(len(samples)):
+                        v = int(samples[i] * g)
+                        samples[i] = 32767 if v > 32767 else (-32768 if v < -32768 else v)
 
-        if need_phase_clamp:
-            for i in range(0, len(samples), 2):
-                l_in = samples[i]
-                r_in = samples[i + 1]
-                mid = 0.5 * (l_in + r_in)
-                side = 0.5 * (l_in - r_in) * side_scale
-                l_out = int((mid + side) * g)
-                r_out = int((mid - side) * g)
-                samples[i] = 32767 if l_out > 32767 else (-32768 if l_out < -32768 else l_out)
-                samples[i + 1] = 32767 if r_out > 32767 else (-32768 if r_out < -32768 else r_out)
-        else:
-            for i in range(len(samples)):
-                v = int(samples[i] * g)
-                samples[i] = 32767 if v > 32767 else (-32768 if v < -32768 else v)
+                ret = samples.tobytes() + (ret[usable:] if usable < len(ret) else b"")
 
-        return samples.tobytes() + (ret[usable:] if usable < len(ret) else b"")
+        # ── Gen 6.0 Feature 3.3: Live Crowd Soundboard additive PCM overlay ──
+        if self._soundboard is not None and getattr(self._soundboard, "pending_frames", 0) > 0:
+            ret = self._soundboard.mix_into_frame(ret)
+
+        # ── Gen 6.0 Feature 3.5: Live Radio DJ HTTP Broadcast PCM tap ────────
+        if self._broadcaster is not None and getattr(self._broadcaster, "active", False):
+            self._broadcaster.push_pcm(ret)
+
+        return ret
 
 
 # ── 1.1 Background Local FFmpeg 10-Second PCM Chunk BPM Analyzer ──────────────

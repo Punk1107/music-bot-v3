@@ -65,6 +65,7 @@ from seek.service        import SeekService          # Features 2.1-2.4: Seek & 
 from loop_ab.service     import LoopABService        # Feature 2.7: Loop A-B Segment Repeat
 from dsp.voice_ducker    import VoiceDucker          # Gen 6.0 Feature 1.2: Smart Voice Ducking
 from intelligence        import IntelligenceHub      # Gen 6.0 Domain 2: Algorithmic Music Intelligence
+from party               import PartyHub             # Gen 6.0 Domain 3: Gamification & Party Modes
 
 
 setup_logging()
@@ -142,6 +143,7 @@ class MusicBot(commands.Bot):
         self.dashboard                           = self.webserver.dashboard_service  # Feature 4
         self.ffmpeg_pool:    FFmpegWarmPool      = FFmpegWarmPool()  # Tier-S+ F13
         self.intelligence:   IntelligenceHub     = IntelligenceHub(self)  # Gen 6.0 Domain 2
+        self.party:          PartyHub            = PartyHub(self)         # Gen 6.0 Domain 3
         self.autoplay:       AutoplayService     = AutoplayService(self.youtube, intelligence_hub=self.intelligence)  # Feature 1.4 + Gen 6.0 ML
         self.autoplay_service: AutoplayService   = self.autoplay
         self.seek:           SeekService         = SeekService(self)              # Features 2.1-2.4
@@ -565,6 +567,21 @@ class MusicBot(commands.Bot):
 
     async def on_guild_join(self, guild: discord.Guild) -> None:
         logger.info("Joined guild: %s (ID: %d)", guild.name, guild.id)
+
+    async def on_raw_reaction_add(self, payload: discord.RawReactionActionEvent) -> None:
+        """Gen 6.0 Feature 3.11: Feed positive emoji reactions into Live Crowd Hype Meter."""
+        if not payload.guild_id or (self.user and payload.user_id == self.user.id):
+            return
+        party_hub = getattr(self, "party", None)
+        if party_hub is None:
+            return
+        player = self._players.get(payload.guild_id)
+        if not player or not player.now_playing:
+            return
+        party_hub.get_guild(payload.guild_id).hype.record_event(
+            "reaction",
+            track_title=player.now_playing.title,
+        )
 
     async def on_guild_remove(self, guild: discord.Guild) -> None:
         logger.info("Left guild: %s (ID: %d)", guild.name, guild.id)

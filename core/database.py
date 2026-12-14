@@ -3766,3 +3766,139 @@ class DatabaseManager:
 
     add_scheduled_task = create_scheduled_task
     get_scheduled_tasks = list_scheduled_tasks
+
+    # ── Gen 6.0 Feature 3.7: Server Music Time Capsule ────────────────────────
+
+    async def get_time_capsule_tracks(
+        self,
+        guild_id: int,
+        target_date: Optional[str] = None,
+        window_days: int = 7,
+        limit: int = 15,
+    ) -> tuple[list[Track], str, str]:
+        """
+        Range-partitioned SQL query recreating nostalgic playlists from
+        'this week last year' (or ±window_days around `target_date` YYYY-MM-DD).
+
+        Returns (tracks, window_start_str, window_end_str).
+        """
+        from datetime import datetime, timedelta, timezone
+
+        if target_date:
+            try:
+                anchor = datetime.strptime(target_date.strip(), "%Y-%m-%d").replace(tzinfo=timezone.utc)
+            except ValueError:
+                anchor = datetime.now(timezone.utc) - timedelta(days=365)
+        else:
+            anchor = datetime.now(timezone.utc) - timedelta(days=365)
+
+        half = max(1, int(window_days)) // 2
+        start_dt = anchor - timedelta(days=half)
+        end_dt = anchor + timedelta(days=max(1, int(window_days) - half))
+        start_str = start_dt.strftime("%Y-%m-%d 00:00:00")
+        end_str = end_dt.strftime("%Y-%m-%d 23:59:59")
+
+        rows: list[dict] = []
+        if self.is_mysql_active:
+            async def _op(conn: aiomysql.Connection, cur: aiomysql.DictCursor) -> list[dict]:
+                await cur.execute(
+                    """
+                    SELECT track_data, played_at
+                    FROM history
+                    WHERE guild_id = %s AND played_at >= %s AND played_at <= %s
+                    ORDER BY played_at DESC LIMIT %s
+                    """,
+                    (guild_id, start_str, end_str, int(limit) * 2),
+                )
+                return list(await cur.fetchall())
+            rows = await self._run_mysql(_op, guild_id=guild_id, readonly=True) or []
+        else:
+            async with self._sqlite_connect() as conn:
+                conn.row_factory = aiosqlite.Row
+                cur = await conn.execute(
+                    """
+                    SELECT track_data, played_at
+                    FROM history
+                    WHERE guild_id = ? AND played_at >= ? AND played_at <= ?
+                    ORDER BY played_at DESC LIMIT ?
+                    """,
+                    (guild_id, start_str, end_str, int(limit) * 2),
+                )
+                rows = [dict(r) for r in await cur.fetchall()]
+
+        seen_urls: set[str] = set()
+        tracks: list[Track] = []
+        for row in rows:
+            try:
+                tr = Track.from_json(row["track_data"])
+                if tr.url and tr.url not in seen_urls:
+                    seen_urls.add(tr.url)
+                    tracks.append(tr)
+                    if len(tracks) >= limit:
+                        break
+            except Exception:
+                continue
+        return tracks, start_dt.strftime("%Y-%m-%d"), end_dt.strftime("%Y-%m-%d")
+
+    # ── Gen 6.0 Feature 3.8: Gamified Server Listening Badges & Leaderboards ──
+
+    async def get_user_badges(self, guild_id: int, user_id: int) -> list[dict]:
+        """Compute incremental SQL milestone badges for a listener in this guild."""
+        rows = await self.get_history(guild_id, limit=500, user_id=user_id)
+        total = len(rows)
+        completed = sum(1 for r in rows if int(r.get("completed") or 0) == 1)
+        night_plays = 0
+        bass_plays = 0
+        speed_plays = 0
+        for r in rows:
+            ts = str(r.get("played_at") or "")
+            if len(ts) >= 13:
+                try:
+                    hour = int(ts[11:13])
+                    if hour >= 23 or hour < 5:
+                        night_plays += 1
+                except ValueError:
+                    pass
+            td = str(r.get("track_data") or "").lower()
+            if any(k in td for k in ("bass", "edm", "dubstep", "phonk", "sub")):
+                bass_plays += 1
+            if any(k in td for k in ("nightcore", "sped up", "dnb", "hardstyle", "1.5x")):
+                speed_plays += 1
+
+        badges: list[dict] = []
+        if total >= 5:
+            badges.append({"id": "resident_dj", "name": "🎧 Resident DJ", "desc": f"{total} tracks played"})
+        if completed >= 10:
+            badges.append({"id": "audiophile", "name": "💎 Audiophile", "desc": f"{completed} full completions"})
+        if night_plays >= 3:
+            badges.append({"id": "night_owl", "name": "🦉 Night Owl DJ", "desc": f"{night_plays} late-night sessions"})
+        if bass_plays >= 3:
+            badges.append({"id": "bass_addict", "name": "🔊 Bass Addict", "desc": f"{bass_plays} heavy-bass tracks"})
+        if speed_plays >= 2:
+            badges.append({"id": "speed_demon", "name": "⚡ Speed Demon", "desc": f"{speed_plays} high-tempo tracks"})
+        return badges
+
+    async def get_badge_leaderboard(self, guild_id: int, limit: int = 10) -> list[dict]:
+        """Return top listeners ranked by total plays & completed tracks."""
+        rows = await self.get_history(guild_id, limit=1000)
+        stats: dict[int, dict[str, int]] = {}
+        for r in rows:
+            uid = int(r.get("user_id") or 0)
+            if not uid:
+                continue
+            b = stats.setdefault(uid, {"plays": 0, "completed": 0})
+            b["plays"] += 1
+            if int(r.get("completed") or 0) == 1:
+                b["completed"] += 1
+        ranked = sorted(stats.items(), key=lambda kv: (kv[1]["completed"], kv[1]["plays"]), reverse=True)[:limit]
+        out: list[dict] = []
+        for uid, st in ranked:
+            badges = await self.get_user_badges(guild_id, uid)
+            out.append({
+                "user_id": uid,
+                "plays": st["plays"],
+                "completed": st["completed"],
+                "badge_count": len(badges),
+                "badges": badges,
+            })
+        return out

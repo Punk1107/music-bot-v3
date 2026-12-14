@@ -172,6 +172,8 @@ class GuildPlayer:
 
         # ── Gen 6.0 Domain 1: Next-Gen Psychoacoustics & Local DSP ───────────
         self.dsp:               DSPState                  = DSPState()
+        # ── Gen 6.0 Domain 3: Anonymous Mystery DJ Blind Queue Mode ──────────
+        self.mystery_dj:        bool                      = False
 
         # ── Community & Fairness (GEN 5.0) ───────────────────────────────────
         self.queue_mode:         str                       = "fifo" # "fifo" or "fair"
@@ -656,8 +658,9 @@ class GuildPlayer:
         self.clarity_level         = 2
         self.loudnorm_profile      = 'broadcast'
         self.chimes_enabled        = False
-        # Gen 6.0 Domain 1 DSP reset
+        # Gen 6.0 Domain 1 & Domain 3 reset
         self.dsp.reset()
+        self.mystery_dj            = False
         # Community & Fairness reset
         self.queue_mode            = "fifo"
         self.per_user_limit        = 0
