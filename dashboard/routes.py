@@ -442,6 +442,43 @@ class DashboardRouter:
         items = hub.library.list_items()
         return web.json_response({"success": True, "items": items, "total": len(items)})
 
+    async def api_webhook_trigger(self, request: web.Request) -> web.Response:
+        """
+        Feature 7.8: Event-Triggered Local Playback Webhooks for Home Assistant,
+        Stream Deck, and local scripts (`POST /api/v1/guild/{id}/trigger`).
+        """
+        self._require_auth(request)
+        gid = self._parse_guild_id(request)
+        body = await self._parse_json_body(request)
+        action = str(body.get("action") or "").strip().lower()
+
+        if action == "pause":
+            res = await self.service.pause_or_resume(gid, action="pause")
+        elif action == "resume":
+            res = await self.service.pause_or_resume(gid, action="resume")
+        elif action == "toggle":
+            res = await self.service.pause_or_resume(gid, action=None)
+        elif action == "skip":
+            res = await self.service.skip(gid)
+        elif action == "volume":
+            vol = float(body.get("volume", 100))
+            res = await self.service.set_volume(gid, vol)
+        elif action == "play":
+            q = str(body.get("query") or "").strip()
+            res = await self.service.add_to_queue(gid, q, play_next=bool(body.get("play_next", False)))
+        elif action == "effect":
+            res = await self.service.toggle_effect(gid, str(body.get("effect") or ""))
+        elif action == "preset":
+            res = await self.service.load_guild_preset(gid, str(body.get("name") or ""))
+        elif action == "drain_status":
+            ha = getattr(self.service.bot, "ha", None)
+            res = {"success": True, **(ha.drain.status() if ha else {"draining": False})}
+        else:
+            return web.json_response({"success": False, "error": f"unsupported_trigger_action:{action}"}, status=400)
+
+        status = 200 if res.get("success", True) else 400
+        return web.json_response({"trigger": action, **res}, status=status)
+
     # ── Router Registration ───────────────────────────────────────────────────
 
     def register_routes(self, app: web.Application) -> None:
@@ -497,3 +534,6 @@ class DashboardRouter:
         # Gen 6.0 Feature 6.2: High-Fidelity Local Media Storage & Chunked Uploader
         app.router.add_post("/api/v1/storage/upload", self.api_storage_upload)
         app.router.add_get("/api/v1/storage/library", self.api_storage_library)
+
+        # Gen 6.0 Feature 7.8: Event-Triggered Local Playback Webhooks
+        app.router.add_post("/api/v1/guild/{id}/trigger", self.api_webhook_trigger)

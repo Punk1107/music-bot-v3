@@ -3448,3 +3448,136 @@ class TestPhase5ServerAutomationAndGovernance:
         assert {"heal", "library"}.issubset({s.name for s in pl_grp.commands})
         pod_grp = next(c for c in cmds if c.name == "podcast")
         assert "resume" in {s.name for s in pod_grp.commands}
+
+
+    @pytest.mark.asyncio
+    async def test_gen6_domain7_ha_performance_and_self_healing(self, monkeypatch):
+        """Gen 6.0 Domain 7: Verify all 12 features (7.1 - 7.12) + 100-command cap."""
+        import discord
+        from discord.ext import commands as dcommands
+        from unittest.mock import AsyncMock, MagicMock
+        import config
+        import main
+        from core.cluster import ClusterLeaseManager, GracefulDrainManager, HARuntimeHub, HotReloadManager, kahan_sum_ms
+        from core.database import DatabaseManager
+        from core.ha_runtime import (
+            AIMDBitrateController,
+            DoubleBufferHandover,
+            RFC3550JitterTracker,
+            SharedMemoryAudioCache,
+            ZeroGCRingBuffer,
+        )
+        from core.nlu import RegexNLU, extract_song_entities
+        from core.player import GuildPlayer
+        from models.enums import NLUIntent
+        from models.track import Track
+
+        # 7.1 Zero-Copy Shared Memory IPC Audio Cache (mmap)
+        shm_cache = SharedMemoryAudioCache(max_entries=4)
+        try:
+            pcm_sample = b"\x10\x20" * 1920
+            assert shm_cache.put("hot_track_1", pcm_sample) is True
+            mv = shm_cache.get_view("hot_track_1")
+            assert mv is not None and bytes(mv) == pcm_sample
+        finally:
+            shm_cache.close()
+
+        # 7.2 Adaptive Voice Bitrate Steering (AIMD Congestion Law)
+        aimd = AIMDBitrateController(b_min=32, b_max=128, initial=96)
+        assert aimd.step(packet_loss=0.08, jitter_ms=20.0) == 72   # 0.75 * 96
+        assert aimd.step(packet_loss=0.002, jitter_ms=15.0) == 80  # 72 + 8
+        assert aimd.step(packet_loss=0.0, jitter_ms=200.0) == 60   # 0.75 * 80
+
+        # 7.3 Multi-Worker Active-Active Cluster Lease Manager
+        lease_a = ClusterLeaseManager(bot=None, worker_id="worker-A", ttl_seconds=30.0)
+        lease_b = ClusterLeaseManager(bot=None, worker_id="worker-B", ttl_seconds=30.0)
+        lease_b._local_leases = lease_a._local_leases  # share simulated store
+        assert await lease_a.acquire_lease("radio_sync", now=100.0) is True
+        assert await lease_b.acquire_lease("radio_sync", now=110.0) is False  # held by A
+        assert await lease_b.acquire_lease("radio_sync", now=135.0) is True   # expired TTL
+
+        # 7.4 Zero-Downtime Hot-Reload Engine
+        fake_bot = MagicMock()
+        fake_vc = MagicMock()
+        fake_vc.is_connected.return_value = True
+        fake_guild = MagicMock(id=1, voice_client=fake_vc)
+        fake_bot.guilds = [fake_guild]
+        fake_bot.reload_extension = AsyncMock()
+        hr = HotReloadManager(fake_bot)
+        hr_res = await hr.reload_cog("cogs.info")
+        assert hr_res["success"] is True and hr_res["preserved_voice_guilds"] == 1
+
+        # 7.5 Pre-Allocated Zero-GC Ring Buffer (power-of-2 bitmask)
+        ring = ZeroGCRingBuffer(capacity_frames=10, frame_bytes=16)
+        assert ring.capacity == 16 and ring.mask == 15
+        assert ring.push(b"A" * 16) is True
+        assert ring.push(b"B" * 16) is True
+        assert bytes(ring.pop_view()) == b"A" * 16
+        assert ring.pop_bytes() == b"B" * 16
+
+        # 7.6 Diskless Ephemeral Mode (Ramdisk :memory:)
+        monkeypatch.setattr(config, "EPHEMERAL_MODE", True)
+        eph_db = DatabaseManager("data/should_not_touch.db")
+        assert eph_db._db_path == ":memory:"
+        assert eph_db._migration_mode == "sqlite_fallback"
+
+        # 7.7 UDP Voice Jitter Buffer Auto-Tuning (RFC 3550)
+        jt = RFC3550JitterTracker(expected_interval_ms=20.0)
+        jt.record_arrival(1000.0)
+        j1, b1 = jt.record_arrival(1036.0)  # D = |36 - 20| = 16 -> J_1 = 1.0
+        assert j1 == 1.0 and b1 >= 20
+
+        # 7.9 Multi-Language Regex NLU Expansion (9 Languages Offline)
+        nlu = RegexNLU()
+        assert nlu.parse("play Daft Punk").intent == NLUIntent.PLAY          # en
+        assert nlu.parse("ข้ามเพลง").intent == NLUIntent.SKIP                # th
+        assert nlu.parse("暂停").intent == NLUIntent.PAUSE                   # zh_cn
+        assert nlu.parse("スキップ").intent == NLUIntent.SKIP                 # ja
+        assert nlu.parse("일시정지").intent == NLUIntent.PAUSE               # ko
+        assert nlu.parse("saltar").intent == NLUIntent.SKIP                  # es
+        assert nlu.parse("пауза").intent == NLUIntent.PAUSE                  # ru
+        assert nlu.parse("reprendre").intent == NLUIntent.RESUME             # fr
+        assert nlu.parse("überspringen").intent == NLUIntent.SKIP            # de
+
+        # 7.10 Contextual Song Query Entity Resolver (FSM)
+        ent = extract_song_entities("Daft Punk - Instant Crush (Live) [2013]")
+        assert ent.artist == "Daft Punk"
+        assert ent.title == "Instant Crush"
+        assert ent.version_tag == "live"
+        assert ent.year == 2013
+
+        # 7.11 Double-Buffered Predictive FFmpeg Handover (< 10ms atomic swap)
+        class _DummyPCM(discord.AudioSource):
+            def __init__(self):
+                self.n = 0
+            def read(self) -> bytes:
+                self.n += 1
+                return (b"\x01\x02" * 1920) if self.n <= 5 else b""
+
+        handover = DoubleBufferHandover(prefill_frames=3)
+        filled = handover.stage_source(100, "https://youtu.be/next", _DummyPCM())
+        assert filled == 3
+        staged = handover.pop_staged(100, "https://youtu.be/next")
+        assert staged is not None and len(staged.read()) == 3840
+
+        # 7.12 Graceful Drain & Kahan Checkpoints
+        p = GuildPlayer(100)
+        p.now_playing = Track(title="Long Track", url="https://youtu.be/x", duration=1200, requested_by_id=7)
+        drain_bot = MagicMock(_players={100: p}, db=None)
+        drain = GracefulDrainManager(drain_bot)
+        st = drain.start_drain("Upgrade")
+        assert st["draining"] is True and st["active_guilds"] == 1 and st["ready_to_exit"] is False
+        flushed = await drain.flush_kahan_checkpoints()
+        assert 100 in flushed and kahan_sum_ms([0.1, 0.2, 0.3]) == 0.6
+        p.now_playing = None
+        assert drain.ready_to_exit() is True and drain.status()["exit_code"] == 0
+
+        # Strict Discord 100 top-level global slash command cap check
+        test_bot = dcommands.Bot(command_prefix="!", intents=discord.Intents.default())
+        for cog_name in main._COGS:
+            mod = __import__(cog_name, fromlist=["setup"])
+            await mod.setup(test_bot)
+        cmds = test_bot.tree.get_commands()
+        assert len(cmds) == 100
+        dj_grp = next(c for c in cmds if c.name == "djset")
+        assert {"drain", "hotreload"}.issubset({s.name for s in dj_grp.commands})

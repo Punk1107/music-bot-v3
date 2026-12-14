@@ -191,6 +191,10 @@ class MusicBot(commands.Bot):
         self.storage: StorageHub = StorageHub(self)
         self._np_tick_count: int = 0
 
+        # ── Gen 6.0 Domain 7: High-Availability, Zero-GC & Cluster Hub ───────
+        from core.cluster import HARuntimeHub
+        self.ha: HARuntimeHub = HARuntimeHub(self)
+
         # ── Background task tracker ───────────────────────────────────────────
         self._background_tasks: set[asyncio.Task] = set()
 

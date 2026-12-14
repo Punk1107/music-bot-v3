@@ -72,6 +72,9 @@ DB_MIGRATION_MODE: str = os.getenv("DB_MIGRATION_MODE", _DEFAULT_DB_MODE).strip(
 # Legacy SQLite file path (used by migration script, dual_write, and sqlite_fallback)
 DATABASE_PATH: str = os.getenv("DATABASE_PATH", "data/musicbot.db")
 
+# Gen 6.0 Feature 7.6: Diskless Ephemeral Mode (Ramdisk / SQLite :memory: operation)
+EPHEMERAL_MODE: bool = os.getenv("EPHEMERAL_MODE", "false").strip().lower() in ("1", "true", "yes")
+
 # Phase 2 (Gen 5.x): Worker / Dashboard Separation & Distributed Task Locking
 WORKER_ID: str = os.getenv(
     "WORKER_ID",

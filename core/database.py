@@ -566,8 +566,11 @@ class DatabaseManager:
         self._autocommit = False  # Controlled via explicit transactions per spec
         self._deadlock_retries = int(getattr(config, "DB_DEADLOCK_RETRIES", 3))
 
-        # If initialised with ":memory:", automatically run in sqlite_fallback mode for isolated tests
-        if db_path == ":memory:" and migration_mode is None:
+        # Gen 6.0 Feature 7.6: Diskless Ephemeral Mode (mount SQLite in RAM :memory:)
+        if getattr(config, "EPHEMERAL_MODE", False) and migration_mode is None:
+            self._db_path = ":memory:"
+            self._migration_mode = "sqlite_fallback"
+        elif db_path == ":memory:" and migration_mode is None:
             self._migration_mode = "sqlite_fallback"
         else:
             self._migration_mode = (migration_mode or config.DB_MIGRATION_MODE or "mysql").lower()

@@ -1303,3 +1303,25 @@ class TestGen6Domain5DashboardV3:
             lib_json = await lib_resp.json()
             assert lib_json["total"] == 1
             assert lib_json["items"][0]["filename"] == "album.cue"
+
+
+    @pytest.mark.asyncio
+    async def test_webhook_trigger_endpoint(self, mock_bot, monkeypatch):
+        """Gen 6.0 Feature 7.8: Event-Triggered Local Playback Webhook POST /api/v1/guild/{id}/trigger."""
+        monkeypatch.setattr(config, "API_SECRET", "")
+        svc = DashboardService(mock_bot)
+        ws_mgr = DashboardWebSocketManager(svc)
+        router = DashboardRouter(svc, ws_mgr)
+
+        app = web.Application()
+        router.register_routes(app)
+
+        async with TestClient(TestServer(app)) as client:
+            resp = await client.post("/api/v1/guild/111/trigger", json={"action": "volume", "volume": 85})
+            assert resp.status == 200
+            data = await resp.json()
+            assert data["trigger"] == "volume"
+            assert data["success"] is True
+
+            bad = await client.post("/api/v1/guild/111/trigger", json={"action": "unknown_op"})
+            assert bad.status == 400
