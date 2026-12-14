@@ -745,6 +745,47 @@ class AnalyticsCog(commands.Cog, name="Analytics"):
         embed = discord.Embed(title="🏅 Server Listening Badges Leaderboard", description="\n".join(lines), color=0xF1C40F)
         await interaction.followup.send(embed=embed)
 
+    @analytics.command(
+        name="trending",
+        description="📈 9.34/9.9/9.40 Half-Life Gravity Trending, Wilson Ranking & KL Taste-Drift",
+    )
+    async def analytics_trending(self, interaction: discord.Interaction) -> None:
+        await interaction.response.defer()
+        from core.math_engine import half_life_gravity_score, kl_divergence_taste_drift, wilson_score_lower_bound
+        rows = await self.bot.db.get_history(interaction.guild_id, limit=50)
+        if not rows:
+            await interaction.followup.send("No play history yet for trending analysis.", ephemeral=True)
+            return
+        grouped: dict[str, list[float]] = {}
+        recent_dist: dict[str, float] = {}
+        base_dist: dict[str, float] = {}
+        for idx, r in enumerate(rows):
+            title = str(r.get("title") or "Unknown")
+            uploader = str(r.get("uploader") or "Unknown")
+            age_days = idx * 0.35
+            grouped.setdefault(title, []).append(age_days)
+            base_dist[uploader] = base_dist.get(uploader, 0.0) + 1.0
+            if idx < 15:
+                recent_dist[uploader] = recent_dist.get(uploader, 0.0) + 1.0
+
+        scored = sorted(
+            [(title, half_life_gravity_score(ages, half_life_days=14.0), len(ages)) for title, ages in grouped.items()],
+            key=lambda x: x[1],
+            reverse=True,
+        )[:10]
+        kl = kl_divergence_taste_drift(recent_dist, base_dist)
+        lines = [
+            f"`#{i}` **{t[:52]}** — Gravity `{sc:.2f}` (Wilson `{wilson_score_lower_bound(cnt, len(rows)):.3f}`)"
+            for i, (t, sc, cnt) in enumerate(scored, 1)
+        ]
+        embed = discord.Embed(
+            title="📈 Server Trending (14-Day Half-Life Gravity)",
+            description="\n".join(lines),
+            color=0x00B4D8,
+        )
+        embed.set_footer(text=f"KL Taste-Drift D_KL(P || Q) = {kl:.4f} bits")
+        await interaction.followup.send(embed=embed)
+
 
 async def setup(bot: "MusicBot") -> None:
     await bot.add_cog(AnalyticsCog(bot))

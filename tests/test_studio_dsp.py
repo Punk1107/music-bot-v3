@@ -16,32 +16,36 @@ Tests:
 from __future__ import annotations
 
 import asyncio
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 import discord
 
 from core.audio import (
     AudioEffectsProcessor,
-    SYNTHETIC_CHIME_EXPR,
     build_chime_lavfi_source,
     build_chime_ffmpeg_options,
 )
 from core.player import GuildPlayer
-from models.enums import AudioEffect, AudioQuality
 
 from vocal.filter import build_vocal_filter, MIN_STEREO_LEVEL
 from vocal.cog import VocalCog
 
-from spatial.filter import build_spatial_filter, SPATIAL_PRESETS
+from spatial.filter import build_spatial_filter
 from spatial.cog import SpatialCog
 
-from remaster.filter import build_clarity_filter, build_remaster_filter, CLARITY_LEVEL_MAP
+from remaster.filter import build_clarity_filter, build_remaster_filter
 from remaster.cog import RemasterCog
 
-from loudnorm.filter import build_loudnorm_filter, LOUDNORM_PROFILES
-from loudnorm.cog import LoudnormCog
+from loudnorm.filter import build_loudnorm_filter
 
 from cogs.playback_cog import PlaybackCog
+
+
+async def _invoke_cmd(cmd: Any, cog: Any, interaction: Any, **kwargs: Any) -> Any:
+    """Invoke an app_commands.Command unbound callback cleanly for mypy/Pylance."""
+    cb: Any = cmd.callback
+    return await cb(cog, interaction, **kwargs)
 
 
 # ── 1. Vocal Remover & Acapella Tests ─────────────────────────────────────────
@@ -281,7 +285,7 @@ class TestDSPSlashCommands:
 
         # Execute vocal command with remove mode and 85% suppression
         with patch("vocal.cog.get_locale", return_value="en"):
-            await cog.vocal.callback(cog, interaction, mode="remove", suppression=85)
+            await _invoke_cmd(cog.vocal, cog, interaction, mode="remove", suppression=85)
 
         assert player.vocal_mode == "remove"
         assert player.vocal_suppression == 85
@@ -307,7 +311,7 @@ class TestDSPSlashCommands:
 
         # Execute spatial command with binaural
         with patch("spatial.cog.get_locale", return_value="en"):
-            await cog.spatial.callback(cog, interaction, preset="binaural")
+            await _invoke_cmd(cog.spatial, cog, interaction, preset="binaural")
 
         assert player.spatial_preset == "binaural"
         interaction.followup.send.assert_awaited_once()
@@ -332,14 +336,14 @@ class TestDSPSlashCommands:
 
         # Execute clarity level 4
         with patch("remaster.cog.get_locale", return_value="en"):
-            await cog.clarity.callback(cog, interaction, level=4)
+            await _invoke_cmd(cog.clarity, cog, interaction, level=4)
 
         assert player.clarity_level == 4
         assert player.remaster is True
 
         # Toggle remaster off
         with patch("remaster.cog.get_locale", return_value="en"):
-            await cog.remaster.callback(cog, interaction, enabled=False)
+            await _invoke_cmd(cog.remaster, cog, interaction, enabled=False)
 
         assert player.remaster is False
 
@@ -363,12 +367,12 @@ class TestDSPSlashCommands:
 
         # Toggle gapless
         with patch("cogs.playback_cog.get_locale", return_value="en"):
-            await cog.gapless.callback(cog, interaction, enabled=True)
+            await _invoke_cmd(cog.gapless, cog, interaction, enabled=True)
         assert player.gapless is True
 
         # Toggle chimes
         with patch("cogs.playback_cog.get_locale", return_value="en"):
-            await cog.chimes.callback(cog, interaction, enabled=True)
+            await _invoke_cmd(cog.chimes, cog, interaction, enabled=True)
         assert player.chimes_enabled is True
 
 
@@ -757,7 +761,7 @@ class TestGen6DSPCogAndIntegration:
 
         # Discord max 25 subcommands per top-level group
         assert len(DSPCog.dsp_group.commands) <= 25
-        assert len(DSPCog.dsp_group.commands) == 21
+        assert len(DSPCog.dsp_group.commands) == 22
 
     def test_player_reset_and_preset_roundtrip(self):
         from cogs.presets_cog import _apply_preset, _player_to_preset
@@ -812,23 +816,23 @@ class TestGen6DSPCogAndIntegration:
         interaction.followup.send = AsyncMock()
 
         with patch("dsp.cog.get_locale", return_value="en"):
-            await cog.dsp_nightmode.callback(cog, interaction, mode="standard")
+            await _invoke_cmd(cog.dsp_nightmode, cog, interaction, mode="standard")
             assert player.dsp.nightmode == "standard"
 
-            await cog.dsp_lofi.callback(cog, interaction, mode="vinyl")
+            await _invoke_cmd(cog.dsp_lofi, cog, interaction, mode="vinyl")
             assert player.dsp.lofi == "vinyl"
 
-            await cog.dsp_dehum.callback(cog, interaction, mains="50")
+            await _invoke_cmd(cog.dsp_dehum, cog, interaction, mains="50")
             assert player.dsp.dehum == 50
 
-            await cog.dsp_rumble.callback(cog, interaction, enabled=True, cutoff=25)
+            await _invoke_cmd(cog.dsp_rumble, cog, interaction, enabled=True, cutoff=25)
             assert player.dsp.rumble_filter is True
 
-            await cog.dsp_compare.callback(cog, interaction)
+            await _invoke_cmd(cog.dsp_compare, cog, interaction)
             assert player.dsp.compare_dry_mode is True
 
-            await cog.dsp_status.callback(cog, interaction)
-            await cog.dsp_reset.callback(cog, interaction)
+            await _invoke_cmd(cog.dsp_status, cog, interaction)
+            await _invoke_cmd(cog.dsp_reset, cog, interaction)
             assert player.dsp.nightmode is None
             assert player.dsp.lofi is None
             assert player.dsp.dehum is None
@@ -1039,6 +1043,7 @@ class TestGen6Domain2SpectralAndQueueAI:
         cmds = bot.tree.get_commands()
         assert len(cmds) <= 100, f"Exceeded Discord 100 top-level command limit: {len(cmds)}"
         analytics_grp = next(c for c in cmds if c.name == "analytics")
+        assert isinstance(analytics_grp, discord.app_commands.Group)
         sub_names = {s.name for s in analytics_grp.commands}
         assert {"mixguide", "chords", "drscore", "recommend", "dedupe", "intelligence"}.issubset(sub_names)
 

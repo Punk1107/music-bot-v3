@@ -772,6 +772,26 @@ class DSPCog(commands.Cog, name="DSP"):
             ephemeral=True,
         )
 
+    @dsp_group.command(name="denoise", description="9.30 Minimum-MSE Wiener Spectral Subtraction Denoiser (live/podcast hiss)")
+    @app_commands.choices(level=[
+        app_commands.Choice(name="Light (-12 dB floor)", value="light"),
+        app_commands.Choice(name="Medium (-20 dB floor)", value="medium"),
+        app_commands.Choice(name="Strong (-30 dB floor)", value="strong"),
+        app_commands.Choice(name="Off", value="off"),
+    ])
+    async def dsp_denoise(self, interaction: discord.Interaction, level: str) -> None:
+        await interaction.response.defer(ephemeral=True)
+        if not await self._check_permissions(interaction):
+            return
+        player = self.bot.get_player(interaction.guild_id)
+        player.dsp.denoise = None if level == "off" else level
+        self._restart_audio(interaction.guild_id)
+        status = f"**{level.upper()}**" if player.dsp.denoise else "**OFF**"
+        await interaction.followup.send(
+            embed=success_embed("🔇 Wiener Spectral Denoiser", f"Minimum-MSE Spectral Subtraction Denoiser set to {status}."),
+            ephemeral=True,
+        )
+
 
 async def setup(bot: "MusicBot") -> None:
     await bot.add_cog(DSPCog(bot))

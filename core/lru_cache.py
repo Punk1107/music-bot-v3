@@ -51,23 +51,29 @@ class LRUCache(Generic[V]):
     - Stats  : hits, misses, evictions, sets tracked
     """
 
-    def __init__(self, name: str, max_size: int, ttl: float) -> None:
+    def __init__(self, name: str, max_size: int, ttl: float, *, use_tinylfu: bool = False) -> None:
         self.name     = name
         self.max_size = max_size
         self.ttl      = ttl   # seconds; 0 = never expire
+        self.use_tinylfu = bool(use_tinylfu)
 
         self._data: OrderedDict[str, tuple[V, float]] = OrderedDict()
         self._lock = asyncio.Lock()
+        # Gen 6.0 Feature 9.3: 4-Bit Count-Min Sketch for W-TinyLFU frequency admission
+        from core.math_structures import CountMinSketch4Bit
+        self._sketch = CountMinSketch4Bit(width=256, depth=4, reset_threshold=max(512, max_size * 4))
 
         # Stats
         self.hits:      int = 0
         self.misses:    int = 0
         self.evictions: int = 0
         self.sets:      int = 0
+        self.tinylfu_rejections: int = 0
 
     async def get(self, key: str) -> Optional[V]:
         """Return cached value or None (expired/missing). Promotes to MRU on hit."""
         async with self._lock:
+            self._sketch.increment(key)
             if key not in self._data:
                 self.misses += 1
                 return None
@@ -87,10 +93,21 @@ class LRUCache(Generic[V]):
             return value
 
     async def set(self, key: str, value: V) -> None:
-        """Insert or update a key. Evicts LRU entry if over capacity."""
+        """Insert or update a key. Uses W-TinyLFU admission when enabled, else pure LRU eviction."""
         async with self._lock:
+            self._sketch.increment(key)
             if key in self._data:
                 self._data.move_to_end(key)
+                self._data[key] = (value, time.monotonic())
+                self.sets += 1
+                return
+
+            if self.use_tinylfu and len(self._data) >= self.max_size and self._data:
+                victim_key = next(iter(self._data))
+                if not self._sketch.should_admit(key, victim_key):
+                    self.tinylfu_rejections += 1
+                    return
+
             self._data[key] = (value, time.monotonic())
             self.sets += 1
 

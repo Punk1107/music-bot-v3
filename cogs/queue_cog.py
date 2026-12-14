@@ -103,6 +103,7 @@ class QueueCog(commands.Cog, name="Queue"):
         per_user_limit="Maximum tracks a user can queue (0 = unlimited)",
         sort="Gen 6.0 AI Sort: DJ Flow (2-Opt BPM/Camelot/Energy) or Mood cluster",
         dedupe="Remove cross-version & audio-fingerprint duplicates from queue (Features 2.1 & 2.13)",
+        diversity="Show Shannon Entropy & Gini-Simpson Queue Diversity Index (Feature 9.8)",
     )
     @app_commands.choices(
         mode=[
@@ -126,10 +127,31 @@ class QueueCog(commands.Cog, name="Queue"):
         per_user_limit: Optional[int] = None,
         sort: Optional[str] = None,
         dedupe: Optional[bool] = None,
+        diversity: bool = False,
     ) -> None:
         await interaction.response.defer()
         locale = await get_locale(interaction.guild_id, self.bot.db)
         player = self.bot.get_player(interaction.guild_id)
+
+        # Gen 6.0 Feature 9.8: Shannon Entropy & Gini-Simpson Queue Diversity Index
+        if diversity:
+            from core.math_engine import queue_diversity_metrics
+            tracks = ([player.now_playing] if player.now_playing else []) + list(player.queue)
+            if not tracks:
+                await interaction.followup.send(embed=info_embed("Queue Diversity", "Queue is empty."), ephemeral=True)
+                return
+            art_div = queue_diversity_metrics([t.uploader or "Unknown" for t in tracks])
+            req_div = queue_diversity_metrics([t.requested_by_name or str(t.requested_by_id or "bot") for t in tracks])
+            embed = info_embed(
+                "📊 Queue Diversity Index (Shannon & Gini-Simpson)",
+                f"**Artists ({art_div['unique']} unique / {art_div['count']} tracks):**\n"
+                f"• Shannon Entropy $H(Q)$: `{art_div['entropy_bits']:.3f} bits` (Normalized: `{art_div['normalized_entropy']*100:.1f}%`)\n"
+                f"• Gini-Simpson $D_{{\\text{{Gini}}}}$: `{art_div['gini_simpson']:.3f}`\n\n"
+                f"**Requesters ({req_div['unique']} unique):**\n"
+                f"• Normalized Entropy: `{req_div['normalized_entropy']*100:.1f}%` · Gini: `{req_div['gini_simpson']:.3f}`",
+            )
+            await interaction.followup.send(embed=embed)
+            return
 
         # Handle Gen 6.0 AI Queue Sort (2.2 Mood / 2.8 DJ Flow) or Dedupe (2.1/2.13)
         if sort is not None or dedupe:

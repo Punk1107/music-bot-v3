@@ -39,6 +39,16 @@ class GatewayLatencyMonitor:
         self.last_disconnect_time: Optional[float] = None
         self.last_resume_time: Optional[float] = None
 
+        # Gen 6.0 Domain 9: 9.1 2D Kalman Filter, 9.6 Welford Stats, 9.7 CUSUM Detector
+        from core.math_signal import KalmanFilter2D
+        from core.math_structures import CUSUMDetector, WelfordOnlineStats
+        self.kalman = KalmanFilter2D(initial_value=0.0, process_var_q=0.5, meas_var_r=9.0, dt=1.0)
+        self.welford = WelfordOnlineStats()
+        self.cusum = CUSUMDetector(target_mean=80.0, slack_k=15.0, threshold_h=120.0)
+        self.predicted_latency_ms: float = 0.0
+        self.latency_drift_ms: float = 0.0
+        self.cusum_alert: bool = False
+
     def record_latency(self, latency_s: float) -> None:
         """
         Record a latency reading from discord.py bot.latency (in seconds).
@@ -49,6 +59,13 @@ class GatewayLatencyMonitor:
 
         latency_ms = latency_s * 1000.0
         self._samples.append(latency_ms)
+
+        # Gen 6.0 Domain 9: Update Kalman (9.1), Welford (9.6), CUSUM (9.7)
+        est, drift = self.kalman.update(latency_ms)
+        self.predicted_latency_ms = self.kalman.predict_ahead(horizon_steps=5.0)
+        self.latency_drift_ms = drift
+        self.welford.update(latency_ms)
+        self.cusum_alert = self.cusum.update(latency_ms)
 
         # Spike detection with 60-second log throttle
         warn_threshold = getattr(config, "WS_LATENCY_WARN_MS", 250.0)

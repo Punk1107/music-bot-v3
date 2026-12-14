@@ -1,0 +1,18 @@
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+
+[tool.mypy]
+python_version = "3.14"
+ignore_missing_imports = true
+disable_error_code = ["import-untyped"]
+warn_unused_ignores = false
+
+[tool.pylint.master]
+init-hook = "import sys; sys.path.insert(0, '.')"
+
+[tool.pylint.messages_control]
+disable = [
+    "C0114", "C0115", "C0116", "C0301", "C0415",
+    "R0903", "R0913", "R0914", "R0917", "W0212", "W0613"
+]

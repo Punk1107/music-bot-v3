@@ -199,6 +199,10 @@ class MusicBot(commands.Bot):
         from localflow import LocalFlowHub
         self.localflow: LocalFlowHub = LocalFlowHub(self)
 
+        # ── Gen 6.0 Domain 9: Applied Mathematical Optimization Core ─────────
+        from core.math_engine import MathOptimizationHub
+        self.math_core: MathOptimizationHub = MathOptimizationHub(self)
+
         # ── Background task tracker ───────────────────────────────────────────
         self._background_tasks: set[asyncio.Task] = set()
 

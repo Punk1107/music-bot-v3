@@ -3782,3 +3782,286 @@ class TestPhase5ServerAutomationAndGovernance:
         assert {"flow_list", "flow_template", "flow_test", "flow_verify", "flow_dlq", "macro"}.issubset(
             {s.name for s in sch_grp.commands}
         )
+
+
+    @pytest.mark.asyncio
+    async def test_gen6_domain9_applied_math_optimization_core(self):
+        """Gen 6.0 Domain 9: Verify all 40 applied math & optimization features (9.1 - 9.40) + 100-command cap."""
+        import math
+        import random
+        import discord
+        from discord.ext import commands as dcommands
+        import main
+        from core.gateway_monitor import GatewayLatencyMonitor
+        from core.lru_cache import LRUCache
+        from core.math_engine import (
+            AhoCorasickEngine,
+            AntiWindupPID,
+            BKTree,
+            BloomFilter,
+            ConsistentHashRing,
+            CountMinSketch4Bit,
+            CuckooFilter,
+            CUSUMDetector,
+            FenwickTree,
+            HoltWintersForecaster,
+            HyperLogLog,
+            KahanClock,
+            KalmanFilter2D,
+            MathOptimizationHub,
+            P2StreamingQuantile,
+            VoseAliasSampler,
+            WelfordOnlineStats,
+            astar_harmonic_bridge,
+            bayesian_empirical_score,
+            crc32c,
+            decode_varint,
+            decorrelated_jitter_backoff,
+            delta_compress_state,
+            delta_decompress_state,
+            encode_varint,
+            erlang_c_metrics,
+            goertzel_magnitude,
+            half_life_gravity_score,
+            hungarian_min_assignment,
+            kl_divergence_taste_drift,
+            knapsack_time_budget_pack,
+            lanczos_resample,
+            lyapunov_drift_schedule,
+            mad_modified_zscore,
+            mdp_value_iteration,
+            pareto_frontier_select,
+            pca_jacobi,
+            pgd_eq_calibrate,
+            queue_diversity_metrics,
+            radix2_fft,
+            reservoir_sample_algorithm_l,
+            sakoe_chiba_dtw,
+            savitzky_golay_smooth,
+            simulated_annealing_dj_flow,
+            spectral_laplacian_bipartition,
+            wiener_spectral_denoise,
+            wilson_score_lower_bound,
+            xxhash64,
+            zipf_cache_partition,
+        )
+
+        # 9.1 2D Kalman Filter + GatewayLatencyMonitor wiring
+        kf = KalmanFilter2D(initial_value=50.0)
+        for z in [52.0, 56.0, 61.0, 65.0, 70.0]:
+            est, drift = kf.update(z)
+        assert drift > 0.0 and kf.predict_ahead(5.0) > est
+        gw = GatewayLatencyMonitor()
+        gw.record_latency(0.06)
+        gw.record_latency(0.08)
+        assert gw.predicted_latency_ms > 0.0 and gw.welford.n == 2
+
+        # 9.2 Discrete Anti-Windup PID Controller
+        pid = AntiWindupPID(kp=0.5, ki=0.2, kd=0.05, i_min=-10.0, i_max=10.0, out_min=32.0, out_max=128.0)
+        for _ in range(50):
+            u = pid.step(setpoint=128.0, measured=10.0)
+        assert pid.integral == 10.0 and 32.0 <= u <= 128.0
+
+        # 9.3 W-TinyLFU 4-Bit Count-Min Sketch + LRUCache admission
+        cms = CountMinSketch4Bit(width=128, depth=4)
+        for _ in range(6):
+            cms.increment("hot_song")
+        cms.increment("one_hit")
+        assert cms.should_admit("hot_song", "one_hit") is True
+        lfu_cache = LRUCache("tiny", max_size=1, ttl=60, use_tinylfu=True)
+        await lfu_cache.set("hot_key", "v1")
+        for _ in range(5):
+            await lfu_cache.get("hot_key")
+        await lfu_cache.set("cold_key", "v2")
+        assert await lfu_cache.get("hot_key") == "v1" and lfu_cache.tinylfu_rejections == 1
+
+        # 9.4 Bloom Filter & Deletion-Capable Cuckoo Filter
+        bf = BloomFilter(expected_items=500, fp_rate=0.01)
+        bf.add("track_xyz")
+        assert "track_xyz" in bf and bf.theoretical_fp_rate() < 0.05
+        cf = CuckooFilter(num_buckets=64)
+        assert cf.add("ban_url") is True and "ban_url" in cf
+        assert cf.delete("ban_url") is True and "ban_url" not in cf
+
+        # 9.5 HyperLogLog (HLL) Unique Cardinality Estimator
+        hll = HyperLogLog(precision_p=11)
+        for i in range(500):
+            hll.add(f"user_{i}")
+        assert 400.0 <= hll.estimate() <= 600.0
+
+        # 9.6 Welford Online Mean & Variance
+        w = WelfordOnlineStats()
+        for x in [10.0, 20.0, 30.0, 40.0]:
+            w.update(x)
+        assert math.isclose(w.mean, 25.0, abs_tol=1e-9)
+        assert math.isclose(w.variance, 500.0 / 3.0, rel_tol=1e-6)
+
+        # 9.7 CUSUM & Modified MAD Z-Score
+        cusum = CUSUMDetector(target_mean=10.0, slack_k=1.0, threshold_h=8.0)
+        triggered = any(cusum.update(x) for x in [10, 10, 15, 16, 17, 18])
+        assert triggered is True
+        z_mad = mad_modified_zscore([10, 11, 10, 12, 11, 100])
+        assert z_mad[-1] > 3.5
+
+        # 9.8 Shannon Entropy & Gini-Simpson Queue Diversity
+        div = queue_diversity_metrics(["A", "B", "C", "D"])
+        assert div["entropy_bits"] == 2.0 and div["normalized_entropy"] == 1.0 and div["gini_simpson"] == 0.75
+
+        # 9.9 Wilson Score Lower Bound & Bayesian Empirical Ranking
+        assert wilson_score_lower_bound(90, 100) > wilson_score_lower_bound(9, 10)
+        assert bayesian_empirical_score(100, 4.8, 10, 3.5) > bayesian_empirical_score(2, 4.8, 10, 3.5)
+
+        # 9.10 Consistent Hashing Ring (V=150)
+        ring = ConsistentHashRing(["w1", "w2", "w3"], vnodes=150)
+        assert ring.get_node("guild:123") in {"w1", "w2", "w3"}
+
+        # 9.11 Simulated Annealing + 2-Opt DJ Flow
+        ordered = simulated_annealing_dj_flow([100, 140, 110, 130, 120], lambda a, b: abs(a - b))
+        orig_c = sum(abs(a - b) for a, b in zip([100, 140, 110, 130, 120], [140, 110, 130, 120]))
+        new_c = sum(abs(a - b) for a, b in zip(ordered, ordered[1:]))
+        assert new_c <= orig_c
+
+        # 9.12 Hungarian O(n^3) Optimal Bipartite Assignment
+        pairs, cost = hungarian_min_assignment([[4, 1, 3], [2, 0, 5], [3, 2, 2]])
+        assert len(pairs) == 3 and cost == 5.0
+
+        # 9.13 Little's Law & M/M/c Erlang-C Forecaster
+        erl = erlang_c_metrics(arrival_rate_lam=3.0, service_rate_mu=2.0, servers_c=2)
+        assert erl["saturated"] is False and 0.0 < erl["p_wait"] < 1.0
+
+        # 9.14 Decorrelated Jitter Backoff
+        slp = decorrelated_jitter_backoff(1.0, t_base=0.5, t_cap=10.0, rng=random.Random(1))
+        assert 0.5 <= slp <= 3.0
+
+        # 9.15 Radix-2 Cooley-Tukey FFT & Goertzel Tone Detector
+        tone = [math.sin(math.tau * 4.0 * n / 32.0) for n in range(32)]
+        spec = radix2_fft(tone)
+        assert abs(spec[4]) > 10.0
+        assert goertzel_magnitude(tone, target_hz=4.0, sample_rate=32.0) > 0.8
+
+        # 9.16 Sakoe-Chiba Banded DTW Aligner
+        dist_dtw, path_dtw = sakoe_chiba_dtw([0, 0, 1, 2, 1], [0, 1, 2, 1, 0], band_width=3)
+        assert dist_dtw >= 0.0 and len(path_dtw) >= 5
+
+        # 9.17 LEB128 Varint & Delta-Varint State Compression
+        v_enc = encode_varint(300)
+        assert decode_varint(v_enc)[0] == 300
+        s1 = {"vol": 100, "queue": [1, 2, 3], "old": True}
+        s2 = {"vol": 85, "queue": [1, 2, 3]}
+        blob = delta_compress_state(s1, s2)
+        assert delta_decompress_state(s1, blob) == s2
+
+        # 9.18 Savitzky-Golay Smoothing Filter
+        sg = savitzky_golay_smooth([1, 2, 10, 2, 1, 2, 1], window_size=5)
+        assert len(sg) == 7 and sg[2] > sg[0]
+
+        # 9.19 Kahan Compensated Clock
+        kc = KahanClock()
+        for _ in range(10_000):
+            kc.add(0.001)
+        assert math.isclose(kc.total, 10.0, abs_tol=1e-9)
+
+        # 9.20 Holt-Winters Triple Exponential Smoothing
+        hw = HoltWintersForecaster(season_len=4).fit([10, 20, 30, 15, 12, 22, 32, 17])
+        fc = hw.forecast(4)
+        assert len(fc) == 4 and fc[2] > fc[0]
+
+        # 9.21 Vitter Algorithm L Reservoir Sampling + 9.22 Vose Alias O(1)
+        samp = reservoir_sample_algorithm_l(range(1000), 10, rng=random.Random(7))
+        assert len(samp) == 10 and len(set(samp)) == 10
+        alias = VoseAliasSampler([0.1, 0.9])
+        draws = [alias.sample(random.Random(i)) for i in range(100)]
+        assert draws.count(1) > draws.count(0)
+
+        # 9.23 Spectral Graph Laplacian Community Discovery
+        adj = [
+            [0, 5, 5, 0.1, 0, 0],
+            [5, 0, 5, 0, 0, 0],
+            [5, 5, 0, 0, 0, 0],
+            [0.1, 0, 0, 0, 5, 5],
+            [0, 0, 0, 5, 0, 5],
+            [0, 0, 0, 5, 5, 0],
+        ]
+        c_a, c_b, _fied = spectral_laplacian_bipartition(adj)
+        assert {frozenset(c_a), frozenset(c_b)} == {frozenset({0, 1, 2}), frozenset({3, 4, 5})}
+
+        # 9.24 BK-Tree Metric Space Search + 9.25 Fenwick Tree O(log N) ETA
+        bkt = BKTree()
+        for w_str in ("bohemian", "believer", "blinding"):
+            bkt.add(w_str)
+        assert bkt.search("bohemion", max_dist=1)[0][0] == "bohemian"
+        ft = FenwickTree([180, 200, 240, 120])
+        assert ft.prefix_sum(3) == 620.0
+        ft.set(1, 210)
+        assert ft.prefix_sum(3) == 630.0
+
+        # 9.26 DP 0/1 Knapsack Time-Budget Playlist Optimizer
+        chosen, dur_k, _vk = knapsack_time_budget_pack([("A", 180, 10), ("B", 240, 15), ("C", 200, 12)], budget_seconds=400)
+        assert dur_k <= 400 and set(chosen) == {"A", "C"}
+
+        # 9.27 PGD Convex Auto-Target EQ + 9.28 Jacobi PCA
+        eq_g = pgd_eq_calibrate([4.0, 2.0, 0.0, -2.0, 3.0])
+        assert len(eq_g) == 5 and all(-12.0 <= g <= 12.0 for g in eq_g)
+        proj, evals = pca_jacobi([[1, 2, 3], [2, 4, 6], [3, 6, 9], [4, 8, 12]], n_components=2)
+        assert len(proj) == 4 and evals[0] > evals[1]
+
+        # 9.29 Lanczos Resampling + 9.30 Wiener Spectral Denoiser
+        rs = lanczos_resample([0.0, 0.5, 1.0, 0.5, 0.0], target_len=9)
+        assert len(rs) == 9
+        sig_clean = wiener_spectral_denoise([math.sin(i * 0.5) + 0.1 for i in range(32)], [0.1] * 32)
+        assert len(sig_clean) == 32
+
+        # 9.31 Zipf Cache Partition + 9.32 P2 Quantile
+        alloc = zipf_cache_partition(100.0, {"stream": (500, 1.1), "lyrics": (50, 1.5)})
+        assert math.isclose(sum(alloc.values()), 100.0, abs_tol=0.1) and alloc["stream"] > alloc["lyrics"]
+        p2q = P2StreamingQuantile(0.5)
+        for v in range(1, 10):
+            p2q.update(v)
+        assert 3.0 <= p2q.value <= 7.0
+
+        # 9.33 A* Harmonic Playlist Bridge + 9.34 Half-Life Gravity
+        cat = {"a": (80, 1, 0.2), "b": (110, 2, 0.5), "c": (140, 3, 0.8), "d": (170, 4, 0.95)}
+        bridge = astar_harmonic_bridge(cat, "a", "d", max_step_cost=0.5)
+        assert bridge[0] == "a" and bridge[-1] == "d" and len(bridge) >= 3
+        assert half_life_gravity_score([0.0], 14.0) == 1.0 and math.isclose(half_life_gravity_score([14.0], 14.0), 0.5, abs_tol=1e-6)
+
+        # 9.35 MDP Value Iteration + 9.36 xxHash64 / CRC32C + 9.37 Aho-Corasick
+        vals, pol = mdp_value_iteration(
+            ["active", "idle"], ["keep", "sleep"],
+            {
+                ("active", "keep"): [("active", 0.8, 10.0), ("idle", 0.2, 5.0)],
+                ("active", "sleep"): [("idle", 1.0, -5.0)],
+                ("idle", "keep"): [("idle", 0.9, -2.0), ("active", 0.1, 2.0)],
+                ("idle", "sleep"): [("idle", 1.0, 3.0)],
+            },
+        )
+        assert pol["active"] == "keep" and pol["idle"] == "sleep"
+        assert xxhash64("frame_1") != xxhash64("frame_2") and crc32c("123456789") == 0xE3069283
+        ac = AhoCorasickEngine(["rickroll", "earrape"])
+        assert len(ac.scan("official rickroll remix")) == 1
+
+        # 9.38 Pareto Frontier + 9.39 Lyapunov Scheduler + 9.40 KL Taste Drift
+        front = pareto_frontier_select([
+            {"quality": 96, "latency_ms": 40, "bandwidth_kbps": 96},
+            {"quality": 64, "latency_ms": 80, "bandwidth_kbps": 128},  # strictly dominated
+            {"quality": 64, "latency_ms": 20, "bandwidth_kbps": 64},
+        ])
+        assert len(front) == 2
+        assert lyapunov_drift_schedule({1: 50.0, 2: 5.0}, {1: 45.0, 2: 1.0}, penalty_v=1.0) == 1
+        assert kl_divergence_taste_drift({"rock": 0.8, "lofi": 0.2}, {"rock": 0.2, "lofi": 0.8}) > 0.5
+
+        # MathOptimizationHub sanity + Strict Discord 100 Global Command Cap
+        mhub = MathOptimizationHub()
+        assert mhub.record_listener(100, 1) >= 1.0
+        test_bot = dcommands.Bot(command_prefix="!", intents=discord.Intents.default())
+        for cog_name in main._COGS:
+            mod = __import__(cog_name, fromlist=["setup"])
+            await mod.setup(test_bot)
+        cmds = test_bot.tree.get_commands()
+        assert len(cmds) == 100
+        pl_grp = next(c for c in cmds if c.name == "playlist")
+        assert "fit" in {s.name for s in pl_grp.commands}
+        an_grp = next(c for c in cmds if c.name == "analytics")
+        assert "trending" in {s.name for s in an_grp.commands}
+        dsp_grp = next(c for c in cmds if c.name == "dsp")
+        assert "denoise" in {s.name for s in dsp_grp.commands}

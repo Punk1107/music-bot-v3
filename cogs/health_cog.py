@@ -283,6 +283,21 @@ class HealthCog(commands.Cog, name="Health"):
             inline = False,
         )
 
+        # Gen 6.0 Domain 9: 9.1 Kalman Predicted Latency + 9.13 Erlang-C Capacity Forecast
+        gw = getattr(self.bot, "gateway_monitor", None)
+        if gw is not None and hasattr(gw, "predicted_latency_ms"):
+            from core.math_engine import erlang_c_metrics
+            active_n = len(getattr(self.bot, "_players", {}) or {})
+            erl = erlang_c_metrics(arrival_rate_lam=max(0.1, active_n * 0.2), service_rate_mu=2.0, servers_c=4)
+            embed.add_field(
+                name="🧮  Math Core Forecast (Kalman & Erlang-C)",
+                value=(
+                    f"Kalman 5-step WS forecast: `{gw.predicted_latency_ms:.1f}ms` (drift `{gw.latency_drift_ms:+.2f}ms`)\n"
+                    f"Erlang-C saturation ρ=`{erl['rho']:.2f}` · P(wait)=`{erl['p_wait']*100:.1f}%` · E[Wq]=`{erl['expected_wait_sec']*1000:.1f}ms`"
+                ),
+                inline=False,
+            )
+
         # ── Memory Trend ────────────────────────────────────────────────────────────
         mem_detector = getattr(self.bot, "mem_leak_detector", None)
         if mem_detector and mem_detector.latest:
