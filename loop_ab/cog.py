@@ -70,12 +70,14 @@ class LoopABCog(commands.Cog, name="LoopAB"):
     @app_commands.describe(
         start="Start timestamp (e.g. 0:30, 45s) or type 'off' to disable",
         end="End timestamp (e.g. 1:15, 90s)",
+        snap_beat="Snap A/B boundaries onto nearest Spectral Flux beat onset (Feature 2.12)",
     )
     async def loopab(
         self,
         interaction: discord.Interaction,
         start: str,
         end: Optional[str] = None,
+        snap_beat: bool = False,
     ) -> None:
         await interaction.response.defer(ephemeral=True)
         if not await self._check_permissions(interaction):
@@ -153,6 +155,19 @@ class LoopABCog(commands.Cog, name="LoopAB"):
                 ephemeral=True,
             )
             return
+
+        # Gen 6.0 Feature 2.12: Precision Spectral Flux beat-onset snapping
+        if snap_beat:
+            from intelligence.spectral import snap_to_nearest_onset
+            intel = getattr(self.bot, "intelligence", None)
+            prof = getattr(player.now_playing, "audio_profile", None)
+            if prof is None and intel is not None:
+                prof = await intel.profile_track(player.now_playing, duration_sec=min(60, player.now_playing.duration or 60))
+            if prof and prof.onsets:
+                snapped_s = int(round(snap_to_nearest_onset(float(start_sec), prof.onsets)))
+                snapped_e = int(round(snap_to_nearest_onset(float(end_sec), prof.onsets)))
+                if snapped_e > snapped_s:
+                    start_sec, end_sec = snapped_s, snapped_e
 
         ok, err = await self.service.start_loop(interaction.guild_id, start_sec, end_sec)
         if ok:

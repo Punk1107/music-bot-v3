@@ -66,9 +66,16 @@ class ChaptersCog(commands.Cog, name="Chapters"):
 
     @app_commands.command(
         name        = "chapters",
-        description = "Browse and jump to chapters in the currently playing video",
+        description = "Browse chapters (or auto-detected Verse/Chorus/Drop segments) & jump to Drop",
     )
-    async def chapters(self, interaction: discord.Interaction) -> None:
+    @app_commands.describe(
+        jump_drop="Instantly jump to the auto-detected Drop / Chorus onset (Feature 2.12)",
+    )
+    async def chapters(
+        self,
+        interaction: discord.Interaction,
+        jump_drop: bool = False,
+    ) -> None:
         await interaction.response.defer(thinking=True)
 
         locale = await get_locale(interaction.guild_id, self.bot.db)
@@ -83,32 +90,61 @@ class ChaptersCog(commands.Cog, name="Chapters"):
 
         track = player.now_playing
 
-        # Only supported for YouTube
-        if not any(d in track.url for d in ("youtube.com", "youtu.be")):
+        # Gen 6.0 Feature 2.12: Instant Jump to Drop via Spectral Flux + Foote Segmentation
+        if jump_drop:
+            intel = getattr(self.bot, "intelligence", None)
+            prof = getattr(track, "audio_profile", None)
+            if prof is None and intel is not None:
+                prof = await intel.profile_track(track, duration_sec=min(60, track.duration or 60))
+            if prof and prof.drop_timestamp is not None:
+                ok = await self.bot.seek.seek_to(interaction.guild_id, int(round(prof.drop_timestamp)))
+                if ok:
+                    await interaction.followup.send(
+                        embed=info_embed(
+                            "⚡ Jumped to Drop",
+                            f"Snapped to detected **Drop / Chorus** onset at `{prof.drop_timestamp:.2f}s`.",
+                        )
+                    )
+                    return
             await interaction.followup.send(
-                embed=error_embed(
-                    "Not Supported",
-                    t("chapters.not_supported", locale),
-                ),
+                embed=error_embed("Drop Not Detected", "Could not detect a clear Drop timestamp for this track."),
                 ephemeral=True,
             )
             return
 
-        # Fetch chapters (may take a few seconds)
-        try:
-            chapters = await asyncio.wait_for(
-                self.detector.get_chapters(
-                    track.url,
-                    fallback_duration=float(track.duration),
-                ),
-                timeout=25.0,
-            )
-        except asyncio.TimeoutError:
-            await interaction.followup.send(
-                embed=error_embed("Timed Out", t("chapters.timeout", locale)),
-                ephemeral=True,
-            )
-            return
+        # Fetch YouTube chapters if available; fallback to Feature 2.7 Foote Checkerboard segmentation
+        chapters = []
+        if any(d in track.url for d in ("youtube.com", "youtu.be")):
+            try:
+                chapters = await asyncio.wait_for(
+                    self.detector.get_chapters(
+                        track.url,
+                        fallback_duration=float(track.duration),
+                    ),
+                    timeout=25.0,
+                )
+            except asyncio.TimeoutError:
+                await interaction.followup.send(
+                    embed=error_embed("Timed Out", t("chapters.timeout", locale)),
+                    ephemeral=True,
+                )
+                return
+
+        # Gen 6.0 Feature 2.7: Auto-segment Intro/Verse/Build-up/Drop/Outro when no YouTube chapters exist
+        if not chapters:
+            intel = getattr(self.bot, "intelligence", None)
+            prof = getattr(track, "audio_profile", None)
+            if prof is None and intel is not None:
+                prof = await intel.profile_track(track, duration_sec=min(60, track.duration or 60))
+            if prof and prof.segments:
+                chapters = [
+                    Chapter(
+                        title=f"🤖 {seg.label} (Auto)",
+                        start_time=seg.start_sec,
+                        end_time=seg.end_sec,
+                    )
+                    for seg in prof.segments
+                ]
 
         if not chapters:
             await interaction.followup.send(

@@ -328,11 +328,23 @@ def queue_embed(
 
     # ── Queue items ───────────────────────────────────────────────────────────
     if items:
+        now_prof = getattr(player.now_playing, "audio_profile", None) if player.now_playing else None
+        now_cam = getattr(now_prof, "camelot_key", None) if now_prof else None
         for i, track in enumerate(items, start + 1):
             req = f" · *{track.requested_by_name}*" if track.requested_by_name else ""
             fav = " ❤️" if track.is_favorite else ""
+            cam_tag = ""
+            tr_prof = getattr(track, "audio_profile", None)
+            tr_cam = getattr(tr_prof, "camelot_key", None) if tr_prof else None
+            if tr_cam:
+                if now_cam:
+                    from intelligence.spectral import camelot_distance
+                    compat = "✓" if camelot_distance(now_cam, tr_cam) <= 1 else ""
+                    cam_tag = f" `🔑{tr_cam}{compat}`"
+                else:
+                    cam_tag = f" `🔑{tr_cam}`"
             lines.append(
-                f"`{i:>2}.` [{truncate(track.title, 50)}]({track.url})  `{track.duration_str}`{req}{fav}"
+                f"`{i:>2}.` [{truncate(track.title, 50)}]({track.url})  `{track.duration_str}`{cam_tag}{req}{fav}"
             )
     else:
         lines.append(f"*{t('queue.empty', locale)}*")

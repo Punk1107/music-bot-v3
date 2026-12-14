@@ -255,3 +255,94 @@ class TestCookieAndPoToken:
         opts.setdefault("extractor_args", {}).setdefault("youtube", {})["po_token"] = [po_token]
         assert opts["extractor_args"]["youtube"]["po_token"] == ["dummy_po_token_abc123"]
 
+
+# ── 6. Gen 6.0 Domain 2 Local ML Engines (2.3, 2.10, 2.11, 2.14) ──────────────
+
+class TestGen6Domain2LocalML:
+    """Verify Markov+PageRank, ALS/SVD, Thompson/UCB1 Bandit, and Online SGD Skip-Risk."""
+
+    def test_2_3_markov_laplace_and_pagerank(self):
+        from intelligence.recommender import MarkovRecommender
+
+        mk = MarkovRecommender(alpha=0.5, damping=0.85)
+        for _ in range(5):
+            mk.record_play("A", {"title": "Song A", "url": "https://yt/A"})
+            mk.record_play("B", {"title": "Song B", "url": "https://yt/B"})
+            mk.record_play("C", {"title": "Song C", "url": "https://yt/C"})
+        mk.record_play("D", {"title": "Song D", "url": "https://yt/D"})
+
+        assert mk.transition_prob("A", "B") > mk.transition_prob("A", "D") > 0.0
+        preds = mk.predict_next("A", top_k=3)
+        assert preds and preds[0][0] == "B"
+
+    def test_2_10_als_svd_vc_group_consensus(self):
+        from intelligence.recommender import ALSCollaborativeFilter
+
+        als = ALSCollaborativeFilter(factors=4, reg=0.1)
+        # User 1 & User 2 both love Track X and Track Y; User 1 also loves Track Z
+        for it in ("X", "Y", "Z"):
+            als.record_interaction(1, it, weight=2.0, meta={"title": f"Track {it}", "url": f"https://yt/{it}"})
+        for it in ("X", "Y"):
+            als.record_interaction(2, it, weight=2.0, meta={"title": f"Track {it}", "url": f"https://yt/{it}"})
+        # User 3 listens to unrelated Track W
+        als.record_interaction(3, "W", weight=2.0, meta={"title": "Track W", "url": "https://yt/W"})
+
+        rmse = als.fit(iterations=10)
+        assert rmse < 0.25
+        recs = als.recommend_for_vc_group([1, 2], exclude={"X", "Y"}, top_k=2)
+        assert recs and recs[0][0] == "Z"
+
+    def test_2_11_bandit_thompson_sampling_and_ucb1(self):
+        import random
+        from intelligence.recommender import BanditAutoplayExplorer
+
+        bandit = BanditAutoplayExplorer()
+        for _ in range(25):
+            bandit.record_outcome("hit_song", completed=True)
+            bandit.record_outcome("skip_song", completed=False)
+
+        assert bandit.ucb1_score("hit_song") > bandit.ucb1_score("skip_song")
+        ranked = bandit.rank_candidates(["skip_song", "hit_song"], rng=random.Random(7))
+        assert ranked[0][0] == "hit_song"
+
+    @pytest.mark.asyncio
+    async def test_2_14_online_sgd_skip_predictor_filters_autoplay(self):
+        from intelligence import IntelligenceHub
+
+        hub = IntelligenceHub()
+        st = hub.get_guild(42)
+
+        # Train SGD: high historical skip rate -> skipped=True; low skip rate -> skipped=False
+        for _ in range(30):
+            f_bad = st.sgd_skip.build_features(hour=14, duration_sec=600, energy_delta=0.8, hist_skip_rate=0.95)
+            f_good = st.sgd_skip.build_features(hour=14, duration_sec=200, energy_delta=0.0, hist_skip_rate=0.05)
+            st.sgd_skip.update(f_bad, skipped=True)
+            st.sgd_skip.update(f_good, skipped=False)
+
+        p_bad = st.sgd_skip.predict_skip_prob(
+            st.sgd_skip.build_features(hour=14, duration_sec=600, energy_delta=0.8, hist_skip_rate=0.95)
+        )
+        p_good = st.sgd_skip.predict_skip_prob(
+            st.sgd_skip.build_features(hour=14, duration_sec=200, energy_delta=0.0, hist_skip_rate=0.05)
+        )
+        assert p_bad > 0.65
+        assert p_good < 0.35
+
+        # Wire into AutoplayService: high skip-risk track gets filtered out automatically
+        bad_track = Track(title="Always Skipped", url="https://www.youtube.com/watch?v=BAD00000001", duration=600)
+        good_track = Track(title="Crowd Favorite", url="https://www.youtube.com/watch?v=GOOD0000002", duration=200)
+        st._track_plays[bad_track.url] = 20
+        st._track_skips[bad_track.url] = 19
+        st._track_plays[good_track.url] = 20
+        st._track_skips[good_track.url] = 1
+        for _ in range(10):
+            st.bandit.record_outcome(good_track.url, completed=True)
+
+        svc = AutoplayService(MagicMock(), intelligence_hub=hub)
+        seed = Track(title="Seed", url="https://www.youtube.com/watch?v=SEED0000000", duration=210)
+        with patch.object(svc, "_fetch_related", AsyncMock(return_value=[bad_track, good_track])):
+            picked = await svc.get_next_track(42, seed)
+        assert picked is not None
+        assert picked.url == good_track.url
+
+

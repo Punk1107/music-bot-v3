@@ -147,6 +147,23 @@ class DashboardService:
                             if k not in presets_list:
                                 presets_list.append(k)
 
+        # Gen 6.0 Domain 2: Live intelligence telemetry (Camelot key, mood, DR, live chord)
+        intel_data = None
+        if player.now_playing:
+            prof = getattr(player.now_playing, "audio_profile", None)
+            if prof is not None:
+                from intelligence.spectral import format_chord_progression
+                intel_data = {
+                    "mood": prof.mood,
+                    "camelot_key": prof.camelot_key,
+                    "key_name": prof.key_name,
+                    "bpm": prof.bpm or getattr(player.now_playing, "detected_bpm", None),
+                    "dr_score": prof.dr_score,
+                    "dr_label": prof.dr_label,
+                    "current_chord": prof.chord_at(float(player.elapsed_seconds)),
+                    "chord_progression": format_chord_progression(prof.chords, max_chords=8),
+                }
+
         return {
             "guild_id": str(guild_id),
             "guild_name": guild.name if guild else str(guild_id),
@@ -166,6 +183,7 @@ class DashboardService:
             "equalizer_preset": eq_preset,
             "presets": presets_list,
             "total_duration": total_dur,
+            "intelligence": intel_data,
         }
 
     # ── Playback Controls ─────────────────────────────────────────────────────

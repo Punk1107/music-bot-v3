@@ -199,10 +199,12 @@ class MusicCog(commands.Cog, name="Music"):
         if mode == DuplicateMode.ALLOW:
             return "ok"
 
-        # Check for existing URL in queue
+        # Check for existing URL, perceptual fingerprint (2.1), or cross-version duplicate (2.13)
+        from intelligence.queue_ai import is_cross_version_duplicate
         queue = player.queue
         dup_index = next(
-            (i for i, t in enumerate(queue) if t.url == track.url), None
+            (i for i, t in enumerate(queue) if is_cross_version_duplicate(track, t)),
+            None,
         )
 
         if dup_index is None:
@@ -474,6 +476,19 @@ class MusicCog(commands.Cog, name="Music"):
                         completed=is_completed,
                     )
                 )
+            # Gen 6.0 Domain 2: Feed play/skip outcome to local ML models (2.3, 2.9, 2.10, 2.11, 2.14)
+            intel = getattr(self.bot, "intelligence", None)
+            if intel is not None:
+                try:
+                    intel.record_track_outcome(
+                        guild_id,
+                        old_track,
+                        user_id=old_track.requested_by_id,
+                        completed=is_completed,
+                        skipped=is_skipped,
+                    )
+                except Exception as intel_exc:
+                    logger.debug("Intelligence outcome record skipped: %s", intel_exc)
             player._was_skipped = False
 
         await player.finish_track()
@@ -958,6 +973,14 @@ class MusicCog(commands.Cog, name="Music"):
         query = query.strip()
         locale = await get_locale(interaction.guild_id, self.bot.db)
 
+        # Gen 6.0 Feature 2.9: Sub-ms local offline typo autocorrection for text queries
+        intel = getattr(self.bot, "intelligence", None)
+        if intel is not None and query and not query.startswith(("http://", "https://")):
+            match = intel.autocorrect_query(interaction.guild_id, query)
+            if match and match[2] >= 0.78 and match[1].lower() != query.lower():
+                logger.debug("Fuzzy autocorrect [guild %d]: %r -> %r (%.2f)", interaction.guild_id, query, match[1], match[2])
+                query = match[1]
+
         # ── Spotify URL ──────────────────────────────────────────────────────
         if self.bot.spotify.is_spotify_url(query):
             tracks = await self.bot.sp_breaker.call(
@@ -1136,6 +1159,14 @@ class MusicCog(commands.Cog, name="Music"):
 
         query = query.strip()
         locale = await get_locale(interaction.guild_id, self.bot.db)
+
+        # Gen 6.0 Feature 2.9: Sub-ms local offline typo autocorrection for text queries
+        intel = getattr(self.bot, "intelligence", None)
+        if intel is not None and query and not query.startswith(("http://", "https://")):
+            match = intel.autocorrect_query(interaction.guild_id, query)
+            if match and match[2] >= 0.78 and match[1].lower() != query.lower():
+                logger.debug("Fuzzy autocorrect [guild %d]: %r -> %r (%.2f)", interaction.guild_id, query, match[1], match[2])
+                query = match[1]
 
         # ── Spotify URL ──────────────────────────────────────────────────────
         if self.bot.spotify.is_spotify_url(query):

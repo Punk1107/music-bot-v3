@@ -836,3 +836,211 @@ class TestGen6DSPCogAndIntegration:
             assert player.dsp.compare_dry_mode is False
 
 
+# ═════════════════════════════════════════════════════════════════════════════
+# Gen 6.0 Domain 2: Algorithmic Music Intelligence & Spectral ML (2.1–2.13)
+# ═════════════════════════════════════════════════════════════════════════════
+
+def _synth_mono_pcm(freqs: list[float], duration_sec: float = 4.0, amp: float = 0.5, sr: int = 8000) -> bytes:
+    import array
+    import math
+    n = int(sr * duration_sec)
+    buf = array.array("h", [0] * n)
+    scale = (amp / max(1, len(freqs))) * 32767.0
+    for i in range(n):
+        t = i / float(sr)
+        v = sum(math.sin(2.0 * math.pi * f * t) for f in freqs)
+        s = int(v * scale)
+        buf[i] = 32767 if s > 32767 else (-32768 if s < -32768 else s)
+    return buf.tobytes()
+
+
+class TestGen6Domain2SpectralAndQueueAI:
+    """Verify Features 2.1, 2.2, 2.4, 2.5, 2.6, 2.7, 2.8, 2.9, 2.12, 2.13."""
+
+    def test_2_1_perceptual_audio_fingerprinting(self):
+        from intelligence.spectral import (
+            extract_constellation_fingerprint,
+            fingerprint_jaccard,
+            is_audio_fingerprint_duplicate,
+        )
+
+        # Two versions of same harmonic motif vs completely different signal
+        pcm_a = _synth_mono_pcm([261.63, 329.63, 392.00, 523.25], duration_sec=3.0, amp=0.6)
+        pcm_b = _synth_mono_pcm([261.63, 329.63, 392.00, 523.25], duration_sec=3.0, amp=0.45)
+        pcm_diff = _synth_mono_pcm([146.83, 622.25, 1174.66, 2489.02], duration_sec=3.0, amp=0.6)
+
+        fp_a = extract_constellation_fingerprint(pcm_a)
+        fp_b = extract_constellation_fingerprint(pcm_b)
+        fp_diff = extract_constellation_fingerprint(pcm_diff)
+
+        assert len(fp_a) > 10
+        assert is_audio_fingerprint_duplicate(fp_a, fp_b) is True
+        assert fingerprint_jaccard(fp_a, fp_diff) < 0.35
+
+    def test_2_2_acoustic_mood_mahalanobis_clustering(self):
+        from intelligence.spectral import classify_mood, compute_acoustic_vector
+
+        # Quiet warm low-frequency tone -> chill
+        chill_pcm = _synth_mono_pcm([180.0, 360.0], duration_sec=2.0, amp=0.06)
+        v_chill = compute_acoustic_vector(chill_pcm)
+        mood_chill, _ = classify_mood(v_chill)
+        assert mood_chill in ("chill", "focus")
+
+        # Bright loud high-frequency signal -> party / high_energy
+        bright_pcm = _synth_mono_pcm([1200.0, 2200.0, 3100.0], duration_sec=2.0, amp=0.65)
+        v_bright = compute_acoustic_vector(bright_pcm)
+        mood_bright, _ = classify_mood(v_bright)
+        assert mood_bright in ("party", "high_energy")
+
+    def test_2_4_camelot_key_and_harmonic_distance(self):
+        from intelligence.spectral import camelot_distance, detect_camelot_key
+
+        # C major triad (C4, E4, G4, C5) -> Camelot 8B
+        c_maj_pcm = _synth_mono_pcm([261.63, 329.63, 392.00, 523.25], duration_sec=2.0, amp=0.6)
+        cam_c, name_c, conf_c = detect_camelot_key(c_maj_pcm)
+        assert cam_c == "8B"
+        assert "C" in name_c and conf_c > 0.5
+
+        # Camelot Wheel distance identities
+        assert camelot_distance("8A", "8A") == 0
+        assert camelot_distance("8A", "8B") == 1
+        assert camelot_distance("12A", "1A") == 1
+        assert camelot_distance("8A", "9A") == 1
+        assert camelot_distance("8A", "2B") == 7
+
+    def test_2_5_viterbi_hmm_chord_detection(self):
+        from intelligence.spectral import detect_chords_viterbi, format_chord_progression
+
+        # 2s C major -> 2s A minor -> 2s G major
+        c_pcm = _synth_mono_pcm([261.63, 329.63, 392.00], duration_sec=2.0, amp=0.55)
+        am_pcm = _synth_mono_pcm([220.00, 261.63, 329.63], duration_sec=2.0, amp=0.55)
+        g_pcm = _synth_mono_pcm([196.00, 246.94, 293.66], duration_sec=2.0, amp=0.55)
+        chords = detect_chords_viterbi(c_pcm + am_pcm + g_pcm, sample_rate=8000, frame_sec=0.5)
+        assert len(chords) >= 2
+        prog = format_chord_progression(chords)
+        assert "➔" in prog
+
+    def test_2_6_dynamic_range_crest_factor_score(self):
+        import array
+        import math
+        from intelligence.spectral import compute_dr_score
+
+        sr = 8000
+        # Heavily compressed square wave (crest factor ~ 0 dB -> DR <= 3)
+        sq = array.array("h", [25000 if (i % 40) < 20 else -25000 for i in range(sr * 9)]).tobytes()
+        dr_sq, _, _ = compute_dr_score(sq, sample_rate=sr)
+        assert dr_sq <= 3
+
+        # High dynamic range sparse impulse/acoustic audio (crest factor >= 12 dB -> DR >= 10)
+        dyn = array.array("h", [0] * (sr * 9))
+        for b in range(18):
+            pos = b * (sr // 2)
+            for k in range(120):
+                dyn[pos + k] = int(30000 * math.exp(-k / 20.0) * math.sin(2 * math.pi * 440 * k / sr))
+        dr_dyn, _, _ = compute_dr_score(dyn.tobytes(), sample_rate=sr)
+        assert dr_dyn >= 10
+
+    def test_2_7_and_2_12_foote_segmentation_and_spectral_flux_onsets(self):
+        import array
+        import math
+        from intelligence.spectral import (
+            detect_spectral_flux_onsets,
+            find_drop_timestamp,
+            segment_track_structure,
+            snap_to_nearest_onset,
+        )
+
+        # 8s quiet low verse + 8s loud bright chorus/drop -> Foote boundary near 8s
+        verse = _synth_mono_pcm([220.0], duration_sec=8.0, amp=0.08)
+        drop = _synth_mono_pcm([440.0, 659.25, 880.0, 1318.5], duration_sec=8.0, amp=0.70)
+        segs = segment_track_structure(verse + drop, sample_rate=8000, frame_sec=1.0, kernel_half_width=2)
+        assert len(segs) >= 2
+        assert any("Drop" in s.label or "Chorus" in s.label for s in segs)
+
+        # Click track at 0.5s, 1.0s, 1.5s, 2.0s -> Spectral Flux onsets within ±25ms
+        sr = 8000
+        clicks = array.array("h", [0] * (sr * 3))
+        for beat in (0.5, 1.0, 1.5, 2.0):
+            p = int(beat * sr)
+            for k in range(120):
+                clicks[p + k] = int(28000 * math.exp(-k / 25.0) * math.sin(2 * math.pi * 1000 * k / sr))
+        onsets = detect_spectral_flux_onsets(clicks.tobytes(), sample_rate=sr)
+        assert len(onsets) >= 3
+        snapped = snap_to_nearest_onset(1.06, onsets, max_window_sec=0.25)
+        assert abs(snapped - 1.0) <= 0.04
+        assert find_drop_timestamp(segs, onsets) is not None
+
+    def test_2_8_dj_flow_2opt_and_2_9_fuzzy_and_2_13_dedupe(self):
+        from intelligence import TrackAudioProfile
+        from intelligence.queue_ai import (
+            LocalFuzzySearchIndex,
+            canonicalize_title,
+            damerau_levenshtein,
+            deduplicate_queue,
+            optimize_dj_flow,
+            sort_queue_by_mood,
+        )
+        from models.track import Track
+
+        # 2.8 DJ Flow 2-Opt reduces transition cost
+        def _mk(title, bpm, cam, energy):
+            tr = Track(title=title, url=f"https://example.com/{title}", duration=200)
+            tr.detected_bpm = bpm
+            tr.audio_profile = TrackAudioProfile(
+                camelot_key=cam,
+                acoustic_vector=(1500.0, 0.1, energy * 0.25),
+                bpm=bpm,
+            )
+            return tr
+
+        scrambled = [
+            _mk("t1", 90.0, "2A", 0.2),
+            _mk("t2", 140.0, "8B", 0.9),
+            _mk("t3", 92.0, "2B", 0.25),
+            _mk("t4", 138.0, "8A", 0.85),
+            _mk("t5", 115.0, "5A", 0.55),
+        ]
+        ordered, before_c, after_c = optimize_dj_flow(scrambled)
+        assert len(ordered) == 5
+        assert after_c <= before_c
+
+        # 2.2 Mood sort puts low-energy chill track first
+        chill_sorted = sort_queue_by_mood(scrambled, "chill")
+        assert chill_sorted[0].title in ("t1", "t3")
+
+        # 2.9 Local Fuzzy typo autocorrection (< 1ms)
+        assert damerau_levenshtein("bohemien", "bohemian") == 1
+        idx = LocalFuzzySearchIndex()
+        idx.add_document("u1", "Bohemian Rhapsody - Queen")
+        idx.add_document("u2", "Hotel California - Eagles")
+        idx.add_document("u3", "Blinding Lights - The Weeknd")
+        hits = idx.query("bohemien rapsody queen")
+        assert hits and hits[0][0] == "u1"
+
+        # 2.13 Cross-Version Deduplicator
+        assert canonicalize_title("Queen - Bohemian Rhapsody (Official Music Video)") == "queen bohemian rhapsody"
+        v1 = Track(title="Daft Punk - Get Lucky (Official Audio)", url="https://yt/1", duration=248)
+        v2 = Track(title="Daft Punk - Get Lucky (Lyrics)", url="https://yt/2", duration=250)
+        v3 = Track(title="Daft Punk - Get Lucky [Slowed + Reverb]", url="https://yt/3", duration=295)
+        distinct = Track(title="Daft Punk - Instant Crush", url="https://yt/4", duration=337)
+        kept, removed = deduplicate_queue([v1, v2, v3, distinct])
+        assert len(kept) == 2
+        assert len(removed) == 2
+
+    @pytest.mark.asyncio
+    async def test_discord_global_command_cap_strictly_100(self):
+        import main
+        from discord.ext import commands as dcommands
+
+        bot = dcommands.Bot(command_prefix="!", intents=discord.Intents.default())
+        for cog_name in main._COGS:
+            mod = __import__(cog_name, fromlist=["setup"])
+            await mod.setup(bot)
+        cmds = bot.tree.get_commands()
+        assert len(cmds) <= 100, f"Exceeded Discord 100 top-level command limit: {len(cmds)}"
+        analytics_grp = next(c for c in cmds if c.name == "analytics")
+        sub_names = {s.name for s in analytics_grp.commands}
+        assert {"mixguide", "chords", "drscore", "recommend", "dedupe", "intelligence"}.issubset(sub_names)
+
+
+

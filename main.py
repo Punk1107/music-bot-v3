@@ -64,6 +64,7 @@ from autoplay.service    import AutoplayService      # Feature 1.4: Smart Autopl
 from seek.service        import SeekService          # Features 2.1-2.4: Seek & Hot-Reload
 from loop_ab.service     import LoopABService        # Feature 2.7: Loop A-B Segment Repeat
 from dsp.voice_ducker    import VoiceDucker          # Gen 6.0 Feature 1.2: Smart Voice Ducking
+from intelligence        import IntelligenceHub      # Gen 6.0 Domain 2: Algorithmic Music Intelligence
 
 
 setup_logging()
@@ -140,7 +141,8 @@ class MusicBot(commands.Bot):
         self.webserver:      WebServer           = WebServer(self)
         self.dashboard                           = self.webserver.dashboard_service  # Feature 4
         self.ffmpeg_pool:    FFmpegWarmPool      = FFmpegWarmPool()  # Tier-S+ F13
-        self.autoplay:       AutoplayService     = AutoplayService(self.youtube)  # Feature 1.4
+        self.intelligence:   IntelligenceHub     = IntelligenceHub(self)  # Gen 6.0 Domain 2
+        self.autoplay:       AutoplayService     = AutoplayService(self.youtube, intelligence_hub=self.intelligence)  # Feature 1.4 + Gen 6.0 ML
         self.autoplay_service: AutoplayService   = self.autoplay
         self.seek:           SeekService         = SeekService(self)              # Features 2.1-2.4
         self.loop_ab:        LoopABService       = LoopABService(self)            # Feature 2.7
