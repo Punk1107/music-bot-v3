@@ -903,6 +903,19 @@ class MusicCog(commands.Cog, name="Music"):
         if not await self._check_queue_permission(interaction):
             return
 
+        # Gen 6.0 Feature 7.12: Graceful Drain Mode rejects new queue requests
+        from core.cluster import HARuntimeHub
+        ha_hub = getattr(self.bot, "ha", None)
+        if isinstance(ha_hub, HARuntimeHub) and ha_hub.drain.is_draining:
+            await interaction.followup.send(
+                embed=error_embed(
+                    "🛠️ Maintenance Drain Active",
+                    "The bot is draining for a zero-interruption rolling upgrade. Currently playing tracks will finish naturally, but new queue requests are temporarily paused.",
+                ),
+                ephemeral=True,
+            )
+            return
+
         # Gen 6.0 Feature 4.10: Emergency Panic Safe-Mode freeze guard
         player_guard = self.bot.get_player(interaction.guild_id)
         if getattr(player_guard, "panic_frozen", False) is True:

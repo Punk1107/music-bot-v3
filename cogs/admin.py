@@ -805,6 +805,84 @@ class AdminCog(commands.Cog, name="Admin"):
             ephemeral=True,
         )
 
+    # ── Gen 6.0 Domain 7: Graceful Drain (7.12) & Zero-Downtime Hot-Reload (7.4)
+
+    @djset_group.command(name="drain", description="7.12 Graceful Drain & Zero-Interruption Rolling Maintenance Mode")
+    @app_commands.choices(action=[
+        app_commands.Choice(name="start", value="start"),
+        app_commands.Choice(name="cancel", value="cancel"),
+        app_commands.Choice(name="status", value="status"),
+    ])
+    async def djset_drain(
+        self,
+        interaction: discord.Interaction,
+        action: str,
+        reason: str = "Rolling maintenance",
+    ) -> None:
+        await interaction.response.defer(ephemeral=True)
+        if not _is_admin(interaction.user):
+            await interaction.followup.send(embed=error_embed("Permission Denied", "Administrator permission required."), ephemeral=True)
+            return
+        from core.cluster import HARuntimeHub
+        ha = getattr(self.bot, "ha", None)
+        if not isinstance(ha, HARuntimeHub):
+            ha = HARuntimeHub(self.bot)
+            self.bot.ha = ha
+
+        if action == "start":
+            st = ha.drain.start_drain(reason=reason)
+            flushed = await ha.drain.flush_kahan_checkpoints()
+            await interaction.followup.send(
+                embed=success_embed(
+                    "🛠️ Graceful Drain Enabled",
+                    f"Rejecting new queue requests; allowing `{st['active_guilds']}` active guild(s) to finish naturally.\n"
+                    f"Flushed `{len(flushed)}` Kahan ms checkpoint(s). Ready to exit: `{st['ready_to_exit']}`.",
+                ),
+                ephemeral=True,
+            )
+        elif action == "cancel":
+            ha.drain.cancel_drain()
+            await interaction.followup.send(
+                embed=success_embed("▶️ Drain Cancelled", "Bot resumed accepting new queue requests."),
+                ephemeral=True,
+            )
+        else:
+            st = ha.drain.status()
+            await interaction.followup.send(
+                embed=info_embed(
+                    "🛠️ Drain Status",
+                    f"Draining: `{st['draining']}` | Active guilds: `{st['active_guilds']}` | Ready to exit (code 0): `{st['ready_to_exit']}`",
+                ),
+                ephemeral=True,
+            )
+
+    @djset_group.command(name="hotreload", description="7.4 Zero-Downtime Cog Hot-Reload (preserves active voice streams)")
+    @app_commands.describe(extension="Cog module name (e.g. cogs.info, cogs.effects)")
+    async def djset_hotreload(self, interaction: discord.Interaction, extension: str) -> None:
+        await interaction.response.defer(ephemeral=True)
+        if not _is_admin(interaction.user):
+            await interaction.followup.send(embed=error_embed("Permission Denied", "Administrator permission required."), ephemeral=True)
+            return
+        from core.cluster import HARuntimeHub
+        ha = getattr(self.bot, "ha", None)
+        if not isinstance(ha, HARuntimeHub):
+            ha = HARuntimeHub(self.bot)
+            self.bot.ha = ha
+        res = await ha.hotreload.reload_cog(extension.strip())
+        if res.get("success"):
+            await interaction.followup.send(
+                embed=success_embed(
+                    "⚡ Zero-Downtime Hot-Reload",
+                    f"Reloaded `{res['extension']}` in `{res['elapsed_ms']} ms` — preserved `{res['preserved_voice_guilds']}` active voice connection(s).",
+                ),
+                ephemeral=True,
+            )
+        else:
+            await interaction.followup.send(
+                embed=error_embed("Hot-Reload Failed", res.get("error", "Unknown error")),
+                ephemeral=True,
+            )
+
 
 async def setup(bot: "MusicBot") -> None:
     await bot.add_cog(AdminCog(bot))
