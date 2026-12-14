@@ -136,15 +136,23 @@ class DashboardWebSocketManager:
         if not action:
             return
 
-        # ── Guild Selection ───────────────────────────────────────────────────
-        if action in ("select_guild", "subscribe"):
+        # ── Guild Selection / 5.4 Multi-Guild Multiplexed Tab Switcher ────────
+        if action in ("select_guild", "subscribe", "switch_guild"):
             try:
                 gid = int(data.get("guild_id", 0))
                 self._client_guilds[ws] = gid
                 state = self.service.get_guild_state(gid)
-                await ws.send_json({"type": "guild_state", "data": state})
+                await ws.send_json({
+                    "type": "guild_state",
+                    "data": state,
+                    "guilds": self.service.get_all_guilds(),
+                })
             except (ValueError, TypeError):
                 await ws.send_json({"type": "error", "message": "Invalid guild_id"})
+            return
+
+        if action == "list_guilds":
+            await ws.send_json({"type": "guilds_list", "guilds": self.service.get_all_guilds()})
             return
 
         if not guild_id_raw:
@@ -237,6 +245,18 @@ class DashboardWebSocketManager:
             results = await self.service.search_tracks(query, limit=limit)
             await ws.send_json({"type": "search_results", "query": query, "results": results})
             return
+        elif action == "get_waveform":
+            wf = await self.service.get_waveform(guild_id)
+            await ws.send_json({"type": "waveform", "guild_id": str(guild_id), "data": wf})
+            return
+        elif action == "get_telemetry":
+            tel = self.service.get_telemetry(guild_id)
+            await ws.send_json({"type": "telemetry", "guild_id": str(guild_id), "data": tel})
+            return
+        elif action == "save_theme":
+            result = await self.service.save_embed_theme(guild_id, data.get("theme") or {})
+        elif action == "save_automation":
+            result = await self.service.save_automation(guild_id, data.get("automation") or {})
         else:
             await ws.send_json({"type": "error", "message": f"Unknown action: {action}"})
             return

@@ -172,6 +172,27 @@ def now_playing_embed(
         extras.append(f"🎵 {sign}{player.pitch_semitones}st")
 
     # ── CLASSIC ───────────────────────────────────────────────────────────────
+    # ── Gen 6.0 Feature 5.6: Custom Embed Theme Designer overrides ────────────
+    custom_theme = getattr(player, "custom_embed_theme", None)
+    if isinstance(custom_theme, dict):
+        accent_hex = custom_theme.get("accent_hex")
+        if isinstance(accent_hex, str) and accent_hex.startswith("#") and len(accent_hex) == 7:
+            try:
+                color = int(accent_hex[1:], 16)
+            except ValueError:
+                pass
+        if custom_theme.get("layout") in ("classic", "spotify", "minimal", "glass"):
+            theme = custom_theme["layout"]
+
+    # ── Gen 6.0 Feature 5.1: Optional Unicode micro-waveform (never replaces 32-seg bar)
+    wf_peaks = getattr(track, "waveform_peaks", None)
+    wf_str = ""
+    if isinstance(wf_peaks, list) and wf_peaks:
+        show_wf = True if not isinstance(custom_theme, dict) else bool(custom_theme.get("show_waveform", True))
+        if show_wf:
+            from dashboard.audio_visuals import render_unicode_waveform
+            wf_str = render_unicode_waveform(wf_peaks, progress=fraction, width=24)
+
     if theme == "classic":
         embed = discord.Embed(
             title       = f"🎵  {truncate(track.title, 80)}",
@@ -186,13 +207,21 @@ def now_playing_embed(
         embed.add_field(name=t("btn.loop", locale),            value=loop_val, inline=True)
         embed.add_field(name=t("embed.volume", locale),        value=vol_val, inline=True)
         embed.add_field(name=t("embed.progress", locale),      value=bar_line, inline=False)
+        if wf_str:
+            embed.add_field(name="🌊 Waveform", value=f"`{wf_str}`", inline=False)
         if player.effects:
             eff_str = " · ".join(e.display_name() for e in player.effects[:4])
             embed.add_field(name=t("embed.effects", locale), value=eff_str, inline=False)
         if extras:
             embed.add_field(name=t("embed.enhancements", locale), value="  ".join(extras), inline=False)
-        embed.set_footer(text=t("now_playing.footer", locale), icon_url=footer_icon)
-        if track.thumbnail:
+        footer_txt = (
+            custom_theme.get("footer_text")
+            if isinstance(custom_theme, dict) and custom_theme.get("footer_text")
+            else t("now_playing.footer", locale)
+        )
+        embed.set_footer(text=footer_txt, icon_url=footer_icon)
+        show_thumb = True if not isinstance(custom_theme, dict) else bool(custom_theme.get("show_thumbnail", True))
+        if track.thumbnail and show_thumb:
             embed.set_thumbnail(url=track.thumbnail)
 
     # ── SPOTIFY ───────────────────────────────────────────────────────────────

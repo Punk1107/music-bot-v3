@@ -1067,3 +1067,204 @@ class TestDashboardNextGenV2:
 
 
 
+
+
+# ── Gen 6.0 Domain 5: Native Offline Web Dashboard v3 (PWA & Visuals) ────────
+
+class TestGen6Domain5DashboardV3:
+    """Comprehensive tests for all 10 features (5.1 - 5.10) of Domain 5."""
+
+    def test_math_cqt_equal_power_catmull_rom_and_broadcast_meter(self):
+        import array
+        import math
+        from dashboard.audio_visuals import (
+            BroadcastMeter,
+            ConstantQAnalyzer,
+            cqt_bin_frequencies,
+            equal_power_gains,
+            evaluate_catmull_rom,
+            render_unicode_waveform,
+            synthesize_deterministic_waveform,
+        )
+
+        # 5.1: 128-bin peak waveform & Unicode micro-waveform
+        peaks = synthesize_deterministic_waveform("https://youtu.be/test123", bins=128)
+        assert len(peaks) == 128
+        assert all(0.0 <= p <= 1.0 for p in peaks)
+        micro = render_unicode_waveform(peaks, progress=0.5, width=24)
+        assert len(micro) == 24
+        assert all(ch in "▁▂▃▄▅▆▇█" for ch in micro)
+
+        # 5.5: Equal-Power Sine/Cosine Crossfader Law: g_A(x)^2 + g_B(x)^2 = 1
+        for x in (0.0, 0.25, 0.5, 0.75, 1.0):
+            g_a, g_b = equal_power_gains(x)
+            assert math.isclose(g_a * g_a + g_b * g_b, 1.0, rel_tol=1e-9)
+        assert math.isclose(equal_power_gains(0.0)[0], 1.0, abs_tol=1e-9)
+        assert math.isclose(equal_power_gains(1.0)[1], 1.0, abs_tol=1e-9)
+
+        # 5.7: Constant-Q Transform geometric frequency spacing f_k = f_min * 2^(k/12)
+        freqs = cqt_bin_frequencies(f_min=65.40639132514966, bins_per_octave=12, num_bins=36)
+        assert len(freqs) == 36
+        assert math.isclose(freqs[12] / freqs[0], 2.0, rel_tol=1e-6)
+        assert math.isclose(freqs[24] / freqs[0], 4.0, rel_tol=1e-6)
+
+        cqt = ConstantQAnalyzer(sample_rate=48000, num_bins=36, max_window=256)
+        # 440 Hz (A4) sine wave -> bin index near A4 (33)
+        tone = [0.6 * math.sin(2.0 * math.pi * 440.0 * n / 48000.0) for n in range(256)]
+        bins = cqt.compute(tone)
+        assert len(bins) == 36
+        assert max(bins) > 0.4
+
+        # 5.8: Catmull-Rom C1 spline passes through control knots
+        pts = [(0.0, 0.2), (0.33, 0.8), (0.66, 0.4), (1.0, 0.9)]
+        assert math.isclose(evaluate_catmull_rom(pts, 0.0), 0.2, abs_tol=1e-5)
+        assert math.isclose(evaluate_catmull_rom(pts, 0.33), 0.8, abs_tol=1e-5)
+        assert math.isclose(evaluate_catmull_rom(pts, 1.0), 0.9, abs_tol=1e-5)
+        mid_val = evaluate_catmull_rom(pts, 0.5)
+        assert 0.0 <= mid_val <= 1.0
+
+        # 5.10: ITU-R BS.1770 LUFS + Lissajous Stereo Goniometer X=(L-R)/sqrt2, Y=(L+R)/sqrt2
+        meter = BroadcastMeter(max_lissajous_points=32)
+        # In-phase mono sine (L == R) -> X should be ~0, Y should be non-zero
+        pcm_arr = array.array("h")
+        for n in range(960):
+            s = int(16000 * math.sin(2.0 * math.pi * 1000.0 * n / 48000.0))
+            pcm_arr.append(s)
+            pcm_arr.append(s)
+        snap = meter.ingest_pcm(pcm_arr.tobytes())
+        assert snap["momentary"] > -40.0
+        assert snap["short_term"] > -40.0
+        assert snap["integrated"] > -40.0
+        assert len(snap["lissajous"]) > 0
+        assert all(abs(pt[0]) < 1e-3 for pt in snap["lissajous"])
+
+    def test_embed_micro_waveform_and_32_segment_bar_preserved(self, dummy_track):
+        from utils.embeds import now_playing_embed
+        from dashboard.audio_visuals import synthesize_deterministic_waveform
+
+        player = GuildPlayer(111)
+        dummy_track.waveform_peaks = synthesize_deterministic_waveform("embed-wf", bins=128)
+        player.now_playing = dummy_track
+        player.custom_embed_theme = {
+            "layout": "classic",
+            "accent_hex": "#1db954",
+            "show_waveform": True,
+            "show_thumbnail": True,
+            "footer_text": "Custom Studio Footer",
+        }
+        embed = now_playing_embed(player, color=0x5865F2, bot_user=None, theme="classic", locale="en")
+        assert embed.color.value == 0x1DB954
+        assert embed.footer.text == "Custom Studio Footer"
+        field_names = [f.name for f in embed.fields]
+        assert "🌊 Waveform" in field_names
+        # Verify 32-segment progress bar is still intact
+        prog_field = next(f for f in embed.fields if "Progress" in f.name or "progress" in f.name.lower())
+        assert "─" in prog_field.value or "━" in prog_field.value
+
+    def test_offline_html_bundle_contains_all_v3_features_and_zero_cdns(self):
+        html = render_dashboard_html(port=8080, api_secret="")
+        # 100% offline compliance: zero external CDN/script/font URLs
+        assert "https://fonts.googleapis.com" not in html
+        assert "cdn.jsdelivr.net" not in html
+        assert "unpkg.com" not in html
+        # Verify v3 features are bundled inline
+        assert 'rel="manifest" href="/manifest.json"' in html
+        assert "waveform-seekbar-canvas" in html
+        assert "webgl-visualizer-canvas" in html
+        assert "cqt-spectrum-canvas" in html
+        assert "lufs-meter-canvas" in html
+        assert "lissajous-canvas" in html
+        assert "multi-guild-tabs" in html
+        assert "dj-crossfader" in html
+        assert "automation-spline-canvas" in html
+        assert "embed-wysiwyg-preview" in html
+        assert "cmd-palette-modal" in html
+        assert "aria-live-region" in html
+        assert "VirtualDualDeckMixer" in html
+        assert "WebGLAudioVisualizer" in html
+
+    @pytest.mark.asyncio
+    async def test_pwa_and_v3_rest_and_multiguild_ws_endpoints(self, mock_bot, dummy_track, monkeypatch):
+        monkeypatch.setattr(config, "API_SECRET", "")
+        # Add a second guild to test 5.4 Multi-Guild Multiplexed Tab Switcher
+        guild2 = MagicMock()
+        guild2.id = 222
+        guild2.name = "Second Studio Guild"
+        guild2.icon = None
+        guild2.voice_client = None
+        mock_bot.guilds.append(guild2)
+        mock_bot.get_guild = MagicMock(side_effect=lambda gid: mock_bot.guilds[0] if gid == 111 else guild2)
+
+        player1 = mock_bot.get_player(111)
+        player1.now_playing = dummy_track
+
+        svc = DashboardService(mock_bot)
+        ws_mgr = DashboardWebSocketManager(svc)
+        router = DashboardRouter(svc, ws_mgr)
+
+        app = web.Application()
+        router.register_routes(app)
+
+        async with TestClient(TestServer(app)) as client:
+            # 5.2 PWA endpoints
+            m_resp = await client.get("/manifest.json")
+            assert m_resp.status == 200
+            m_json = await m_resp.json()
+            assert m_json["display"] == "standalone"
+            assert m_json["start_url"] == "/"
+
+            sw_resp = await client.get("/sw.js")
+            assert sw_resp.status == 200
+            sw_text = await sw_resp.text()
+            assert "CACHE_NAME" in sw_text
+
+            icon_resp = await client.get("/icon.svg")
+            assert icon_resp.status == 200
+            assert "<svg" in await icon_resp.text()
+
+            # 5.1 Waveform REST endpoint
+            wf_resp = await client.get("/api/v1/guild/111/waveform")
+            assert wf_resp.status == 200
+            wf_data = await wf_resp.json()
+            assert len(wf_data["peaks"]) == 128
+            assert len(wf_data["unicode"]) == 24
+
+            # 5.7 & 5.10 Telemetry REST endpoint
+            tel_resp = await client.get("/api/v1/guild/111/telemetry")
+            assert tel_resp.status == 200
+            tel_data = await tel_resp.json()
+            assert len(tel_data["cqt_labels"]) == 36
+            assert "momentary" in tel_data["lufs"]
+
+            # 5.6 Embed Theme Designer REST persistence
+            th_post = await client.post(
+                "/api/v1/guild/111/theme",
+                json={"layout": "glass", "accent_hex": "#ff55aa", "footer_text": "Studio Live", "show_waveform": True},
+            )
+            assert th_post.status == 200
+            th_data = await th_post.json()
+            assert th_data["theme"]["accent_hex"] == "#ff55aa"
+            assert th_data["theme"]["layout"] == "glass"
+            mock_bot.db.save_server_config.assert_awaited()
+
+            # 5.8 Catmull-Rom Spline Automation REST endpoint
+            auto_post = await client.post(
+                "/api/v1/guild/111/automation",
+                json={"enabled": True, "volume": [[0.0, 0.4], [0.5, 0.8], [1.0, 0.5]]},
+            )
+            assert auto_post.status == 200
+            auto_data = await auto_post.json()
+            assert auto_data["automation"]["enabled"] is True
+            assert len(auto_data["sampled"]["volume"]) == 32
+
+            # 5.4 Unified Multi-Guild Single-Socket WebSocket Switching
+            async with client.ws_connect("/ws/dashboard") as ws:
+                init_msg = await ws.receive_json()
+                assert init_msg["type"] == "init"
+                assert len(init_msg["guilds"]) == 2
+
+                await ws.send_json({"action": "switch_guild", "guild_id": 222})
+                sw_msg = await ws.receive_json()
+                assert sw_msg["type"] == "guild_state"
+                assert sw_msg["data"]["guild_id"] == "222"
+                assert len(sw_msg["guilds"]) == 2
