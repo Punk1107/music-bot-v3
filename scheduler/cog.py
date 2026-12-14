@@ -167,6 +167,49 @@ class SchedulerCog(commands.Cog, name="Scheduler"):
         else:
             await interaction.followup.send(t("schedule.not_found", locale, task_id=task_id), ephemeral=True)
 
+    # ── Gen 6.0 Feature 4.2: Time-Based Channel Curfews & Quiet Hours ────────
+
+    @schedule_group.command(name="curfew", description="4.2 Configure Quiet Hours volume cap & DSP curfew (e.g. 23:00–07:00)")
+    @app_commands.describe(
+        enabled="Enable or disable Quiet Hours curfew",
+        start_hour="Start hour 0–23 UTC (default: 23)",
+        end_hour="End hour 0–23 UTC (default: 7)",
+        max_volume_percent="Maximum volume % during curfew (10–80%, default: 35%)",
+    )
+    async def schedule_curfew(
+        self,
+        interaction: discord.Interaction,
+        enabled: bool = True,
+        start_hour: int = 23,
+        end_hour: int = 7,
+        max_volume_percent: int = 35,
+    ) -> None:
+        await interaction.response.defer(ephemeral=True)
+        guild = interaction.guild
+        if not guild:
+            await interaction.followup.send("❌ Server only.", ephemeral=True)
+            return
+        locale = await get_locale(guild.id, self.bot.db) if hasattr(self.bot, "db") else "en"
+        if not _is_admin(interaction.user):
+            await interaction.followup.send(f"❌ {t('error.admin_only', locale)}", ephemeral=True)
+            return
+
+        gov = getattr(self.bot, "governance", None)
+        if gov is None:
+            await interaction.followup.send("❌ GovernanceHub unavailable.", ephemeral=True)
+            return
+        curfew = gov.get_guild(guild.id).curfew
+        curfew.enabled = enabled
+        curfew.start_hour = max(0, min(23, int(start_hour)))
+        curfew.end_hour = max(0, min(23, int(end_hour)))
+        curfew.max_volume = max(0.10, min(0.80, int(max_volume_percent) / 100.0))
+        await gov.record_audit(
+            guild.id, interaction.user.id, "curfew_update", "curfew",
+            {"enabled": enabled, "window": f"{curfew.start_hour:02d}:00-{curfew.end_hour:02d}:00", "max_vol": curfew.max_volume},
+        )
+        state = f"**ENABLED** (`{curfew.start_hour:02d}:00–{curfew.end_hour:02d}:00 UTC`, max volume `{int(curfew.max_volume * 100)}%`)" if enabled else "**DISABLED**"
+        await interaction.followup.send(f"🌙 Quiet Hours Curfew is now {state}.", ephemeral=True)
+
 
 async def setup(bot: "MusicBot") -> None:
     await bot.add_cog(SchedulerCog(bot))

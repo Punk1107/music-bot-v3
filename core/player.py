@@ -174,6 +174,9 @@ class GuildPlayer:
         self.dsp:               DSPState                  = DSPState()
         # ── Gen 6.0 Domain 3: Anonymous Mystery DJ Blind Queue Mode ──────────
         self.mystery_dj:        bool                      = False
+        # ── Gen 6.0 Domain 4: Governance Panic Safe-Mode & WDRR Scheduler ────
+        self.panic_frozen:      bool                      = False
+        self._wdrr_scheduler:   Optional[Any]             = None
 
         # ── Community & Fairness (GEN 5.0) ───────────────────────────────────
         self.queue_mode:         str                       = "fifo" # "fifo" or "fair"
@@ -278,7 +281,18 @@ class GuildPlayer:
 
             track: Optional[Track] = None
 
-            if self.queue_mode == "fair" and len(self._queue) > 1:
+            if self.queue_mode == "wdrr" and len(self._queue) > 1:
+                if self._wdrr_scheduler is None:
+                    from governance.policies import WDRRScheduler
+                    self._wdrr_scheduler = WDRRScheduler()
+                lst = list(self._queue)
+                sel_idx = self._wdrr_scheduler.select_next_index(lst)
+                if sel_idx is not None and 0 <= sel_idx < len(lst):
+                    track = lst.pop(sel_idx)
+                    self._queue = deque(lst)
+                else:
+                    track = self._queue.popleft()
+            elif self.queue_mode == "fair" and len(self._queue) > 1:
                 # Find the next track by a user different from the last played user
                 target_idx = None
                 for idx, t in enumerate(self._queue):
@@ -658,9 +672,11 @@ class GuildPlayer:
         self.clarity_level         = 2
         self.loudnorm_profile      = 'broadcast'
         self.chimes_enabled        = False
-        # Gen 6.0 Domain 1 & Domain 3 reset
+        # Gen 6.0 Domain 1 & Domain 3 & Domain 4 reset
         self.dsp.reset()
         self.mystery_dj            = False
+        if self._wdrr_scheduler is not None:
+            self._wdrr_scheduler.reset()
         # Community & Fairness reset
         self.queue_mode            = "fifo"
         self.per_user_limit        = 0

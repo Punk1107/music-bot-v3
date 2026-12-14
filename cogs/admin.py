@@ -14,7 +14,7 @@ Commands:
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Optional
 
 import discord
 from discord import app_commands
@@ -356,6 +356,292 @@ class AdminCog(commands.Cog, name="Admin"):
         desc = t("autoresume.status", locale, status=status_str)
         embed = success_embed("Auto-Resume 2.0", desc)
         await interaction.followup.send(embed=embed, ephemeral=True)
+
+    # ── Gen 6.0 Domain 4: Governance, RBAC, Merkle Audit & Policy Subcommands ─
+
+    @djset_group.command(name="rbac", description="4.3 Configure 64-bit bitwise RBAC allow/deny capability masks per role")
+    @app_commands.describe(
+        role="Target Discord role",
+        action="grant, deny, or clear",
+        capability="Capability flag (play, skip, volume, dsp, queue_manage, panic, audit_view, all_standard)",
+    )
+    @app_commands.choices(
+        action=[
+            app_commands.Choice(name="Grant Capability", value="grant"),
+            app_commands.Choice(name="Deny Capability (Overrides Allow)", value="deny"),
+            app_commands.Choice(name="Clear Role Masks", value="clear"),
+        ],
+        capability=[
+            app_commands.Choice(name="PLAY", value="play"),
+            app_commands.Choice(name="SKIP", value="skip"),
+            app_commands.Choice(name="VOLUME", value="volume"),
+            app_commands.Choice(name="DSP", value="dsp"),
+            app_commands.Choice(name="QUEUE_MANAGE", value="queue_manage"),
+            app_commands.Choice(name="BLACKLIST_BYPASS", value="blacklist_bypass"),
+            app_commands.Choice(name="PANIC", value="panic"),
+            app_commands.Choice(name="AUDIT_VIEW", value="audit_view"),
+            app_commands.Choice(name="ALL_STANDARD", value="all_standard"),
+        ],
+    )
+    async def djset_rbac(
+        self,
+        interaction: discord.Interaction,
+        role: discord.Role,
+        action: str = "grant",
+        capability: str = "all_standard",
+    ) -> None:
+        await interaction.response.defer(ephemeral=True)
+        if not _is_admin(interaction.user):
+            await interaction.followup.send(embed=error_embed("Permission Denied", "Administrator permission required."), ephemeral=True)
+            return
+        from governance.rbac_audit import CAPABILITY_NAMES
+        gov = getattr(self.bot, "governance", None)
+        if gov is None:
+            await interaction.followup.send(embed=error_embed("Unavailable", "GovernanceHub not initialized."), ephemeral=True)
+            return
+        gst = gov.get_guild(interaction.guild_id)
+        if action == "clear":
+            gst.rbac.clear_role(role.id)
+            await self.bot.db.save_role_rbac(interaction.guild_id, role.id, 0, 0)
+            await gov.record_audit(interaction.guild_id, interaction.user.id, "rbac_clear", f"role:{role.id}")
+            await interaction.followup.send(embed=success_embed("🔐 RBAC Cleared", f"Cleared bitwise masks for {role.mention}."), ephemeral=True)
+            return
+        cap = CAPABILITY_NAMES.get(capability.lower())
+        if not cap:
+            await interaction.followup.send(embed=error_embed("Invalid Capability", f"Unknown flag `{capability}`."), ephemeral=True)
+            return
+        a_mask, d_mask = gst.rbac.grant(role.id, cap) if action == "grant" else gst.rbac.deny(role.id, cap)
+        await self.bot.db.save_role_rbac(interaction.guild_id, role.id, a_mask, d_mask)
+        await gov.record_audit(
+            interaction.guild_id, interaction.user.id, f"rbac_{action}", f"role:{role.id}",
+            {"capability": capability, "allow_mask": hex(a_mask), "deny_mask": hex(d_mask)},
+        )
+        await interaction.followup.send(
+            embed=success_embed(
+                "🔐 64-Bit Bitwise RBAC Updated",
+                f"Role {role.mention} → **{action.upper()}** `{capability.upper()}`\n"
+                f"`Allow={hex(a_mask)}` · `Deny={hex(d_mask)}`",
+            ),
+            ephemeral=True,
+        )
+
+    @djset_group.command(name="audit", description="4.4 & 4.8 Inspect immutable security audit log & verify SHA-256 Merkle chain")
+    @app_commands.describe(limit="Number of recent entries (1–20)")
+    async def djset_audit(self, interaction: discord.Interaction, limit: int = 10) -> None:
+        await interaction.response.defer(ephemeral=True)
+        if not _is_admin(interaction.user):
+            await interaction.followup.send(embed=error_embed("Permission Denied", "Administrator permission required."), ephemeral=True)
+            return
+        gov = getattr(self.bot, "governance", None)
+        if gov is None:
+            return
+        audit = gov.get_guild(interaction.guild_id).audit
+        valid, bad_seq = audit.verify_chain()
+        recs = audit.recent(limit=max(1, min(20, int(limit))))
+        chain_badge = "✅ SHA-256 Merkle Chain VERIFIED" if valid else f"🚨 TAMPER DETECTED at seq #{bad_seq}"
+        lines = [
+            f"`#{r.seq}` `{r.action}` on `{r.entity}` by <@{r.actor_id}> (`{r.record_hash[:12]}…`)"
+            for r in recs
+        ] or ["*No audit records yet.*"]
+        embed = discord.Embed(
+            title="🛡️ Immutable Security Audit Log",
+            description=f"**Integrity:** {chain_badge}\n**Tip Hash:** `{audit.tip_hash[:16]}…`\n\n" + "\n".join(lines),
+            color=0x2ED573 if valid else 0xFF4757,
+        )
+        await interaction.followup.send(embed=embed, ephemeral=True)
+
+    @djset_group.command(name="blacklist", description="4.6 Manage O(n) Aho-Corasick / Regex song & artist blacklist")
+    @app_commands.describe(
+        action="add, remove, or list",
+        pattern="Literal keyword/artist or regex pattern",
+        is_regex="Treat pattern as regular expression (default: False = Aho-Corasick)",
+    )
+    @app_commands.choices(action=[
+        app_commands.Choice(name="Add Pattern", value="add"),
+        app_commands.Choice(name="Remove Pattern", value="remove"),
+        app_commands.Choice(name="List Patterns", value="list"),
+    ])
+    async def djset_blacklist(
+        self,
+        interaction: discord.Interaction,
+        action: str = "list",
+        pattern: Optional[str] = None,
+        is_regex: bool = False,
+    ) -> None:
+        await interaction.response.defer(ephemeral=True)
+        if not _is_admin(interaction.user):
+            await interaction.followup.send(embed=error_embed("Permission Denied", "Administrator permission required."), ephemeral=True)
+            return
+        gov = getattr(self.bot, "governance", None)
+        if gov is None:
+            return
+        bl = gov.get_guild(interaction.guild_id).blacklist
+        if action == "add" and pattern:
+            ok = bl.add_pattern(pattern, is_regex=is_regex)
+            if not ok:
+                await interaction.followup.send(embed=error_embed("Invalid Pattern", "Could not compile blacklist pattern."), ephemeral=True)
+                return
+            await gov.record_audit(interaction.guild_id, interaction.user.id, "blacklist_add", pattern, {"regex": is_regex})
+            await interaction.followup.send(embed=success_embed("🚫 Blacklist Updated", f"Added `{pattern}` (regex={is_regex})."), ephemeral=True)
+        elif action == "remove" and pattern:
+            removed = bl.remove_pattern(pattern)
+            if removed:
+                await gov.record_audit(interaction.guild_id, interaction.user.id, "blacklist_remove", pattern)
+            await interaction.followup.send(
+                embed=success_embed("🚫 Blacklist Updated", f"{'Removed' if removed else 'Not found:'} `{pattern}`."),
+                ephemeral=True,
+            )
+        else:
+            pats = bl.list_patterns()
+            desc = "\n".join(f"• `{p}`" for p in pats[:25]) if pats else "*Blacklist is empty.*"
+            await interaction.followup.send(embed=info_embed(f"🚫 Server Blacklist ({len(pats)})", desc), ephemeral=True)
+
+    @djset_group.command(name="panic", description="4.10 Emergency Panic Killswitch & Safe-Mode Recovery (< 50 ms)")
+    @app_commands.describe(
+        action="trigger (cut audio + freeze + backup) or restore (unfreeze + restore queue)",
+        reason="Incident reason for Merkle audit log",
+    )
+    @app_commands.choices(action=[
+        app_commands.Choice(name="🚨 TRIGGER PANIC KILLSWITCH", value="trigger"),
+        app_commands.Choice(name="✅ Restore From Panic Backup", value="restore"),
+    ])
+    async def djset_panic(
+        self,
+        interaction: discord.Interaction,
+        action: str = "trigger",
+        reason: str = "Emergency admin killswitch",
+    ) -> None:
+        await interaction.response.defer(ephemeral=True)
+        if not _is_admin(interaction.user):
+            await interaction.followup.send(embed=error_embed("Permission Denied", "Administrator permission required."), ephemeral=True)
+            return
+        gov = getattr(self.bot, "governance", None)
+        if gov is None:
+            return
+        player = self.bot.get_player(interaction.guild_id)
+        panic = gov.get_guild(interaction.guild_id).panic
+
+        if action == "trigger":
+            snap = panic.trigger(player, interaction.user.id, reason=reason)
+            vc = interaction.guild.voice_client if interaction.guild else None
+            if vc and (vc.is_playing() or vc.is_paused()):
+                vc.stop()
+            player._play_seq += 1
+            player.now_playing = None
+            await gov.record_audit(
+                interaction.guild_id, interaction.user.id, "panic_trigger", snap.backup_id,
+                {"reason": reason, "saved_tracks": len(snap.queue) + (1 if snap.now_playing else 0)},
+            )
+            await interaction.followup.send(
+                embed=error_embed(
+                    "🚨 EMERGENCY PANIC ACTIVATED",
+                    f"Audio cut & queue frozen immediately.\n**Recovery Snapshot:** `{snap.backup_id}`\n"
+                    f"Run `/djset panic action:restore` to recover the queue.",
+                ),
+                ephemeral=True,
+            )
+        else:
+            restored = panic.restore(player)
+            await gov.record_audit(
+                interaction.guild_id, interaction.user.id, "panic_restore",
+                restored.backup_id if restored else "none",
+            )
+            msg = f"Safe-Mode lifted & restored snapshot `{restored.backup_id}`." if restored else "Safe-Mode lifted (no pending snapshot)."
+            await interaction.followup.send(embed=success_embed("✅ Panic Recovery Complete", msg), ephemeral=True)
+
+    @djset_group.command(name="multizone", description="4.1 Manage Multi-Zone Audio Mirroring (shared 20ms monotonic clock)")
+    @app_commands.choices(action=[
+        app_commands.Choice(name="Add Zone Channel", value="add"),
+        app_commands.Choice(name="Remove Zone Channel", value="remove"),
+        app_commands.Choice(name="Status", value="status"),
+        app_commands.Choice(name="Clear All Zones", value="clear"),
+    ])
+    async def djset_multizone(
+        self,
+        interaction: discord.Interaction,
+        action: str = "status",
+        channel: Optional[discord.VoiceChannel] = None,
+    ) -> None:
+        await interaction.response.defer(ephemeral=True)
+        if not _is_admin(interaction.user):
+            await interaction.followup.send(embed=error_embed("Permission Denied", "Administrator permission required."), ephemeral=True)
+            return
+        gov = getattr(self.bot, "governance", None)
+        if gov is None:
+            return
+        mz = gov.get_guild(interaction.guild_id).multizone
+        if action == "add" and channel:
+            mz.add_zone(channel.id)
+            await gov.record_audit(interaction.guild_id, interaction.user.id, "multizone_add", f"vc:{channel.id}")
+        elif action == "remove" and channel:
+            mz.remove_zone(channel.id)
+        elif action == "clear":
+            mz.clear()
+        zones = ", ".join(f"<#{cid}>" for cid in mz.zone_ids) or "*None*"
+        await interaction.followup.send(
+            embed=info_embed("📡 Multi-Zone Audio Mirroring", f"**Active:** `{mz.active}`\n**Zones:** {zones}\n**Clock Frames:** `{mz.frame_index}`"),
+            ephemeral=True,
+        )
+
+    @djset_group.command(name="followme", description="4.5 Toggle Smart Follow-Me auto-migration (r_mig ≥ 0.60 for 5s)")
+    async def djset_followme(self, interaction: discord.Interaction, enabled: Optional[bool] = None) -> None:
+        await interaction.response.defer(ephemeral=True)
+        if not _is_admin(interaction.user):
+            await interaction.followup.send(embed=error_embed("Permission Denied", "Administrator permission required."), ephemeral=True)
+            return
+        gov = getattr(self.bot, "governance", None)
+        if gov is None:
+            return
+        fm = gov.get_guild(interaction.guild_id).follow_me
+        fm.enabled = (not fm.enabled) if enabled is None else enabled
+        if fm.enabled and interaction.guild and interaction.guild.voice_client and interaction.guild.voice_client.channel:
+            fm.snapshot_current_listeners([m.id for m in interaction.guild.voice_client.channel.members if not m.bot])
+        await interaction.followup.send(
+            embed=success_embed("🧭 Smart Follow-Me Migration", f"Auto-migration is **{'ENABLED' if fm.enabled else 'DISABLED'}** (`r_mig ≥ 60%` for `5.0s`)."),
+            ephemeral=True,
+        )
+
+    @djset_group.command(name="quota", description="4.7 Configure monthly network egress data quota & 85% bitrate throttling")
+    @app_commands.describe(limit_mb="Monthly egress cap in MB (0 = unlimited)")
+    async def djset_quota(self, interaction: discord.Interaction, limit_mb: Optional[int] = None) -> None:
+        await interaction.response.defer(ephemeral=True)
+        if not _is_admin(interaction.user):
+            await interaction.followup.send(embed=error_embed("Permission Denied", "Administrator permission required."), ephemeral=True)
+            return
+        gov = getattr(self.bot, "governance", None)
+        if gov is None:
+            return
+        q = gov.get_guild(interaction.guild_id).quota
+        if limit_mb is not None:
+            q.monthly_limit_bytes = max(0, int(limit_mb)) * 1024 * 1024
+            await gov.record_audit(interaction.guild_id, interaction.user.id, "quota_set", f"mb:{limit_mb}")
+        used_mb = q.used_bytes / (1024 * 1024)
+        lim_str = f"{q.monthly_limit_bytes / (1024 * 1024):.0f} MB" if q.monthly_limit_bytes else "Unlimited"
+        kbps = q.recommended_opus_kbps()
+        await interaction.followup.send(
+            embed=info_embed(
+                "📊 Metered Network Data Quota",
+                f"**Month:** `{q.month_key}`\n**Used:** `{used_mb:.2f} MB` / `{lim_str}` (`{q.usage_fraction * 100:.1f}%`)\n"
+                f"**Active Opus Bitrate Target:** `{kbps} kbps`",
+            ),
+            ephemeral=True,
+        )
+
+    @djset_group.command(name="stage", description="4.11 Toggle Discord Stage Channel Auto-Speaker & Dynamic Topic Manager")
+    async def djset_stage(self, interaction: discord.Interaction, enabled: Optional[bool] = None) -> None:
+        await interaction.response.defer(ephemeral=True)
+        if not _is_admin(interaction.user):
+            await interaction.followup.send(embed=error_embed("Permission Denied", "Administrator permission required."), ephemeral=True)
+            return
+        gov = getattr(self.bot, "governance", None)
+        if gov is None:
+            return
+        st = gov.get_guild(interaction.guild_id).stage
+        st.enabled = (not st.enabled) if enabled is None else enabled
+        await interaction.followup.send(
+            embed=success_embed("🎙️ Stage Channel Auto-Speaker", f"Stage Auto-Speaker & Dynamic Topic Manager is **{'ENABLED' if st.enabled else 'DISABLED'}**."),
+            ephemeral=True,
+        )
 
 
 async def setup(bot: "MusicBot") -> None:

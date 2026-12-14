@@ -699,19 +699,50 @@ class MusicCog(commands.Cog, name="Music"):
                 and player.dsp.needs_realtime_pcm()
             ):
                 from dsp.pcm_engine import PsychoacousticPCMTransformer
+                from governance import GovernanceHub
+                from party import PartyHub
                 ducker = getattr(self.bot, "voice_ducker", None)
                 if ducker and player.dsp.voice_ducking:
                     ducker.attach_voice_client_hook(guild_id, vc)
                 party_hub = getattr(self.bot, "party", None)
-                pst = party_hub.get_guild(guild_id) if party_hub is not None else None
+                pst = party_hub.get_guild(guild_id) if isinstance(party_hub, PartyHub) else None
+                gov_hub = getattr(self.bot, "governance", None)
+                gst = gov_hub.get_guild(guild_id) if isinstance(gov_hub, GovernanceHub) else None
+
+                # Gen 6.0 Feature 4.2: Curfew volume cap
+                if gst is not None and gst.curfew.is_active_at():
+                    capped = gst.curfew.clamp_volume(player.volume)
+                    if capped < player.volume:
+                        player.volume = capped
+                        source.volume = capped
+
+                # Gen 6.0 Features 4.1 (Multi-Zone) & 4.7 (Egress Quota metering)
+                def _on_pcm(frame: bytes, _gst=gst) -> None:
+                    if _gst is None:
+                        return
+                    if _gst.quota.monthly_limit_bytes > 0:
+                        _gst.quota.record_egress(len(frame))
+                    if _gst.multizone.active:
+                        _gst.multizone.replicate_frame(frame)
+
                 source = PsychoacousticPCMTransformer(
                     source,
                     player.dsp,
                     is_dj_speaking=(lambda gid=guild_id, d=ducker: d.is_speaking(gid)) if ducker else None,
                     soundboard=pst.soundboard if pst else None,
                     broadcaster=pst.broadcaster if pst else None,
+                    on_pcm_frame=_on_pcm if gst is not None else None,
                 )
             vc.play(source, after=after_play)
+            # Gen 6.0 Feature 4.11: Discord Stage Channel Auto-Speaker & Dynamic Topic
+            from governance import GovernanceHub as _GovHub
+            gov_hub = getattr(self.bot, "governance", None)
+            if isinstance(gov_hub, _GovHub) and vc and vc.channel and isinstance(vc.channel, discord.StageChannel):
+                self.bot.track_task(
+                    gov_hub.get_guild(guild_id).stage.ensure_speaker_and_topic(
+                        vc.guild, vc.channel, next_track.title
+                    )
+                )
             # Remember outgoing BPM for Feature 1.1 beatmatching on next track
             if getattr(player, "dsp", None) is not None and getattr(next_track, "detected_bpm", None):
                 player.dsp.last_track_bpm = next_track.detected_bpm
@@ -872,9 +903,38 @@ class MusicCog(commands.Cog, name="Music"):
         if not await self._check_queue_permission(interaction):
             return
 
+        # Gen 6.0 Feature 4.10: Emergency Panic Safe-Mode freeze guard
+        player_guard = self.bot.get_player(interaction.guild_id)
+        if getattr(player_guard, "panic_frozen", False) is True:
+            await interaction.followup.send(
+                embed=error_embed(
+                    "🚨 Safe-Mode Active",
+                    "Playback & queue mutations are frozen due to an active `/djset panic` incident. An Admin must run `/djset panic action:restore`.",
+                ),
+                ephemeral=True,
+            )
+            return
+
+        # Gen 6.0 Feature 4.6: Pre-download Aho-Corasick / Regex Blacklist rejection
+        from governance import GovernanceHub
+        gov_hub = getattr(self.bot, "governance", None)
+        if isinstance(gov_hub, GovernanceHub):
+            bl = gov_hub.get_guild(interaction.guild_id).blacklist
+            hit = bl.match(f"{track.title} {track.uploader} {track.url}")
+            if hit:
+                await interaction.followup.send(
+                    embed=error_embed(
+                        "🚫 Track Blacklisted",
+                        f"Blocked by server blacklist rule `{hit}`.",
+                    ),
+                    ephemeral=True,
+                )
+                return
+
         # Gen 6.0 Feature 3.1: Pass the Aux turn enforcement
+        from party import PartyHub
         party_hub = getattr(self.bot, "party", None)
-        if party_hub is not None:
+        if isinstance(party_hub, PartyHub):
             pst = party_hub.get_guild(interaction.guild_id)
             if pst.aux.is_active and not pst.aux.can_queue(interaction.user.id):
                 holder = pst.aux.current_holder()

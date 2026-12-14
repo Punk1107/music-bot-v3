@@ -108,6 +108,7 @@ class QueueCog(commands.Cog, name="Queue"):
         mode=[
             app_commands.Choice(name="Standard FIFO (First-In-First-Out)", value="fifo"),
             app_commands.Choice(name="Fair-Share (Round-Robin by user)", value="fair"),
+            app_commands.Choice(name="⚖️ WDRR (Weighted Deficit Fair Airtime, Gen 6.0)", value="wdrr"),
         ],
         sort=[
             app_commands.Choice(name="🎧 DJ Flow (BPM + Camelot + Energy 2-Opt)", value="djflow"),
@@ -189,7 +190,7 @@ class QueueCog(commands.Cog, name="Queue"):
             changes = []
             if mode is not None:
                 norm_mode = mode.lower().strip()
-                if norm_mode in ("fifo", "fair"):
+                if norm_mode in ("fifo", "fair", "wdrr"):
                     player.queue_mode = norm_mode
                     if norm_mode == "fair":
                         await player.reorder_fair_share()

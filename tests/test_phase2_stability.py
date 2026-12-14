@@ -3119,6 +3119,161 @@ class TestPhase5ServerAutomationAndGovernance:
             )
             assert dead is None
 
+    @pytest.mark.asyncio
+    async def test_gen6_domain4_governance_rbac_and_policies(self):
+        """Verify all 11 Domain 4 features (4.1 – 4.11) and strict 100-command cap."""
+        from datetime import datetime, timezone
+        from governance import GovernanceHub
+        from governance.policies import (
+            AhoCorasickBlacklist,
+            CurfewPolicy,
+            NetworkDataQuota,
+            PanicManager,
+            WDRRScheduler,
+        )
+        from governance.rbac_audit import AuditRecord, Capability, MerkleAuditLog, RBACMatrix
+        from governance.voice_ops import (
+            MultiZoneFanoutHub,
+            SmartFollowMeTracker,
+            StageChannelManager,
+        )
+        from core.database import DatabaseManager
+        from core.player import GuildPlayer
+        from models.track import Track
+        import discord
+        from discord.ext import commands as dcommands
+        import main
+
+        # 4.1 Multi-Zone Audio Mirroring (shared 20ms monotonic clock t_n = t0 + 0.020n)
+        mz = MultiZoneFanoutHub()
+        for cid in (10, 20, 30):
+            mz.add_zone(cid)
+        n0, t0 = mz.replicate_frame(b"\x01\x02" * 100)
+        n1, t1 = mz.replicate_frame(b"\x03\x04" * 100)
+        assert n0 == 0 and n1 == 1
+        assert abs((t1 - t0) - 0.020) < 1e-6
+        assert mz.pop_zone_frame(10)[0] == 0
+        assert mz.pop_zone_frame(30)[0] == 0
+
+        # 4.2 Overnight-safe Curfews & Quiet Hours
+        curfew = CurfewPolicy(enabled=True, start_hour=23, end_hour=7, max_volume=0.35)
+        assert curfew.is_active_at(datetime(2026, 12, 14, 2, 0, tzinfo=timezone.utc)) is True
+        assert curfew.is_active_at(datetime(2026, 12, 14, 14, 0, tzinfo=timezone.utc)) is False
+        assert curfew.clamp_volume(0.90, datetime(2026, 12, 14, 23, 30, tzinfo=timezone.utc)) == pytest.approx(0.35)
+        assert curfew.clamp_volume(0.90, datetime(2026, 12, 14, 15, 0, tzinfo=timezone.utc)) == pytest.approx(0.90)
+
+        # 4.3 Granular 64-bit Bitwise RBAC Matrix: explicit Deny overrides Allow
+        rbac = RBACMatrix()
+        rbac.grant(100, Capability.PLAY | Capability.SKIP | Capability.DSP)
+        rbac.deny(200, Capability.SKIP)
+        assert rbac.has_capability([100], Capability.SKIP) is True
+        assert rbac.has_capability([100, 200], Capability.SKIP) is False
+        assert rbac.has_capability([100, 200], Capability.PLAY) is True
+        assert rbac.has_capability([100, 200], Capability.SKIP, is_admin=True) is True
+
+        # 4.4 & 4.8 Immutable Security Audit Log + SHA-256 Merkle Hash Chain + DB Persistence
+        audit = MerkleAuditLog()
+        r1 = audit.append(42, "rbac_grant", "role:100", {"cap": "PLAY"})
+        r2 = audit.append(42, "panic_trigger", "panic_backup_1", {"reason": "troll"})
+        assert r2.prev_hash == r1.record_hash
+        assert audit.verify_chain() == (True, None)
+
+        # Tampering detection
+        tampered = AuditRecord(
+            seq=r1.seq, timestamp=r1.timestamp, actor_id=r1.actor_id,
+            action=r1.action, entity=r1.entity, payload_json='{"tampered":true}',
+            prev_hash=r1.prev_hash, record_hash=r1.record_hash,
+        )
+        valid, bad_seq = MerkleAuditLog.verify_records([tampered, r2])
+        assert valid is False and bad_seq == 1
+
+        # SQLite persistence round-trip for RBAC & Merkle Audit
+        db = DatabaseManager(db_path=":memory:", migration_mode="sqlite_fallback")
+        await db.initialise()
+        await db.save_role_rbac(999, 100, int(Capability.PLAY), int(Capability.SKIP))
+        loaded_rbac = await db.get_guild_rbac(999)
+        assert loaded_rbac[100] == (int(Capability.PLAY), int(Capability.SKIP))
+        await db.append_audit_log(999, r1)
+        await db.append_audit_log(999, r2)
+        db_logs = await db.get_audit_logs(999, limit=10)
+        assert len(db_logs) == 2 and db_logs[1]["prev_hash"] == db_logs[0]["record_hash"]
+        await db.close()
+
+        # 4.5 Smart Follow-Me Hysteresis (r_mig >= 0.60 sustained 5.0s)
+        fm = SmartFollowMeTracker(ratio_threshold=0.60, sustain_seconds=5.0)
+        fm.enabled = True
+        fm.snapshot_current_listeners([1, 2, 3, 4, 5])
+        ch_map = {100: [1], 200: [2, 3, 4, 5]}  # 4/5 = 0.80 >= 0.60
+        assert fm.evaluate_migration(100, ch_map, now=1000.0) is None   # starts timer
+        assert fm.evaluate_migration(100, ch_map, now=1003.0) is None   # < 5.0s
+        assert fm.evaluate_migration(100, ch_map, now=1005.5) == 200    # >= 5.0s -> migrate!
+
+        # 4.6 O(n) Aho-Corasick + Regex Blacklist
+        bl = AhoCorasickBlacklist()
+        bl.add_pattern("earrape")
+        bl.add_pattern("troll artist")
+        bl.add_pattern(r"10\s*hours?\s*of\s*screaming", is_regex=True)
+        assert bl.match("Funny EarRape Remix") == "earrape"
+        assert bl.match("10 hours of screaming HD") is not None
+        assert bl.match("Beethoven Symphony No. 9") is None
+
+        # 4.7 Metered Network Data Quota & 85% Bitrate Throttling
+        q = NetworkDataQuota(monthly_limit_bytes=1000)
+        q.record_egress(500)
+        assert q.recommended_opus_kbps(96) == 96
+        q.record_egress(360)  # 86% >= 85%
+        assert q.recommended_opus_kbps(96) == 48
+        q.record_egress(200)  # >= 100%
+        assert q.recommended_opus_kbps(96) == 32
+
+        # 4.9 Weighted Deficit Round-Robin (WDRR) Fair Airtime Policing
+        wdrr = WDRRScheduler(default_quantum_sec=240.0)
+        long_tr = Track(title="20m Epic", url="https://yt/long", duration=1200, requested_by_id=1)
+        short_tr = Track(title="3m Song", url="https://yt/short", duration=180, requested_by_id=2)
+        # User 2's 180s track fits within 240s quantum immediately, whereas User 1's 1200s track must wait!
+        assert wdrr.select_next_index([long_tr, short_tr]) == 1
+
+        # 4.10 Emergency Panic Killswitch & One-Click Recovery
+        player = GuildPlayer(777)
+        player.now_playing = short_tr
+        await player.enqueue(long_tr)
+        pm = PanicManager()
+        snap = pm.trigger(player, actor_id=42, reason="earrape")
+        assert snap.backup_id.startswith("panic_backup_")
+        assert player.panic_frozen is True
+        player._queue.clear()
+        player.now_playing = None
+        restored = pm.restore(player)
+        assert restored is not None and player.panic_frozen is False
+        assert len(player) == 2
+
+        # 4.11 Discord Stage Channel Auto-Speaker & Dynamic Topic Manager
+        stage_mgr = StageChannelManager(topic_cooldown_sec=15.0)
+        fake_guild = MagicMock()
+        fake_guild.me = MagicMock()
+        fake_guild.me.edit = AsyncMock()
+        fake_stage = MagicMock(spec=discord.StageChannel)
+        fake_stage.instance = MagicMock()
+        fake_stage.instance.edit = AsyncMock()
+        res_st = await stage_mgr.ensure_speaker_and_topic(fake_guild, fake_stage, "Live Set", now=100.0)
+        assert res_st["unsuppressed"] is True and res_st["topic_updated"] is True
+        fake_guild.me.edit.assert_awaited_once_with(suppress=False)
+
+        # Discord 100 Global Command Cap strictly maintained
+        bot = dcommands.Bot(command_prefix="!", intents=discord.Intents.default())
+        for cog_name in main._COGS:
+            mod = __import__(cog_name, fromlist=["setup"])
+            await mod.setup(bot)
+        cmds = bot.tree.get_commands()
+        assert len(cmds) == 100
+        dj_grp = next(c for c in cmds if c.name == "djset")
+        assert {"rbac", "audit", "blacklist", "panic", "multizone", "followme", "quota", "stage"}.issubset(
+            {s.name for s in dj_grp.commands}
+        )
+        sch_grp = next(c for c in cmds if c.name == "schedule")
+        assert "curfew" in {s.name for s in sch_grp.commands}
+
+
 
 
 
