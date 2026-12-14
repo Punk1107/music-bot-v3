@@ -216,6 +216,35 @@ class PodcastCog(commands.Cog, name="Podcast"):
         view = PodcastEpisodeSelectView(show, show.episodes, on_episode_selected)
         await interaction.followup.send(embed=embed, view=view)
 
+    @podcast_group.command(
+        name="resume",
+        description="Smart Long-Form Resume (>15 min podcasts/audiobooks) with ▶ Resume / ⏮ Restart buttons",
+    )
+    async def podcast_resume(self, interaction: discord.Interaction) -> None:
+        await interaction.response.defer(ephemeral=True)
+        cp = await self.bot.db.get_longform_checkpoint(interaction.guild_id, interaction.user.id)
+        if not cp:
+            await interaction.followup.send(
+                embed=info_embed("No Saved Checkpoint", "No long-form (>15 min) resume checkpoint found for your account."),
+                ephemeral=True,
+            )
+            return
+
+        from podcast.views import LongFormResumeView
+        pos = int(cp.get("position_sec", 0))
+        dur = int(cp.get("duration_sec", 0))
+        title = str(cp.get("title", "Podcast"))
+        url = str(cp.get("track_url", ""))
+
+        embed = info_embed(
+            "🎙️ Long-Form Resume Checkpoint",
+            f"**{truncate(title, 80)}**\n"
+            f"Saved position: `{format_duration(pos)} / {format_duration(dur) if dur else '?'}`\n\n"
+            f"Choose **▶ Resume** to jump back in, or **⏮ Restart** from `0:00`.",
+        )
+        view = LongFormResumeView(self.bot, interaction.guild_id, interaction.user.id, url, title, pos)
+        await interaction.followup.send(embed=embed, view=view, ephemeral=True)
+
 
 async def setup(bot: "MusicBot") -> None:
     await bot.add_cog(PodcastCog(bot))

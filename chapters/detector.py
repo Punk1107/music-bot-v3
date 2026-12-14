@@ -253,3 +253,79 @@ class ChapterDetector:
 
         self._cache[video_url] = (chapters, now)
         return chapters
+
+
+# ── Gen 6.0 Feature 6.4: Automatic Silence-Based Chapter Segmentation ────────
+
+_SILENCE_END_RE = re.compile(r"silence_end:\s*(\d+(?:\.\d+)?)", re.IGNORECASE)
+
+
+def parse_silencedetect_output(
+    stderr_text: str,
+    total_duration: float = 0.0,
+    min_chapter_gap: float = 10.0,
+) -> list[Chapter]:
+    """
+    Parse FFmpeg `silencedetect=n=-40dB:d=1.5` output into Chapter boundaries
+    for unchaptered concerts, live sets, and DJ mixes.
+    """
+    boundaries: list[float] = [0.0]
+    for m in _SILENCE_END_RE.finditer(stderr_text or ""):
+        ts = float(m.group(1))
+        if ts - boundaries[-1] >= min_chapter_gap:
+            boundaries.append(round(ts, 2))
+
+    if len(boundaries) <= 1:
+        return []
+
+    chapters: list[Chapter] = []
+    for idx, start in enumerate(boundaries):
+        end = boundaries[idx + 1] if idx + 1 < len(boundaries) else max(start, float(total_duration or start))
+        chapters.append(
+            Chapter(
+                index=idx + 1,
+                title=f"🔇 Segment {idx + 1}",
+                start_sec=start,
+                end_sec=end,
+                duration_sec=max(0.0, round(end - start, 2)),
+            )
+        )
+    return chapters
+
+
+async def detect_silence_chapters(
+    stream_url: str,
+    total_duration: float = 0.0,
+    noise_db: int = -40,
+    min_silence_sec: float = 1.5,
+    timeout: float = 12.0,
+) -> list[Chapter]:
+    """Run background FFmpeg `silencedetect=n=-40dB:d=1.5` and build Chapter list."""
+    import subprocess
+
+    def _run() -> str:
+        cmd = [
+            "ffmpeg",
+            "-hide_banner",
+            "-nostats",
+            "-i", stream_url,
+            "-vn",
+            "-af", f"silencedetect=n={noise_db}dB:d={min_silence_sec}",
+            "-f", "null",
+            "-",
+        ]
+        proc = subprocess.run(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=timeout,
+            check=False,
+        )
+        return proc.stderr.decode("utf-8", errors="ignore")
+
+    try:
+        stderr_out = await asyncio.to_thread(_run)
+        return parse_silencedetect_output(stderr_out, total_duration=total_duration)
+    except Exception as exc:
+        logger.debug("Silence chapter detection failed: %s", exc)
+        return []

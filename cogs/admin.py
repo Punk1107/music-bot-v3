@@ -643,6 +643,168 @@ class AdminCog(commands.Cog, name="Admin"):
             ephemeral=True,
         )
 
+    # ── Gen 6.0 Domain 6: Recording, GFS Backup & .mbotpkg Bundle ────────────
+
+    @djset_group.command(name="record", description="6.1 Multi-Track Voice Session Recorder (FLAC/MP3)")
+    @app_commands.choices(
+        action=[
+            app_commands.Choice(name="start", value="start"),
+            app_commands.Choice(name="stop", value="stop"),
+            app_commands.Choice(name="status", value="status"),
+        ],
+        format=[
+            app_commands.Choice(name="FLAC (Lossless)", value="flac"),
+            app_commands.Choice(name="MP3 (Compact)", value="mp3"),
+        ],
+    )
+    async def djset_record(
+        self,
+        interaction: discord.Interaction,
+        action: str,
+        format: str = "flac",
+    ) -> None:
+        await interaction.response.defer(ephemeral=True)
+        if not _is_admin(interaction.user):
+            await interaction.followup.send(embed=error_embed("Permission Denied", "Administrator permission required."), ephemeral=True)
+            return
+        from storage import StorageHub
+        hub = getattr(self.bot, "storage", None)
+        if not isinstance(hub, StorageHub):
+            hub = StorageHub(self.bot)
+            self.bot.storage = hub
+
+        if action == "start":
+            sess = hub.recorder.start(interaction.guild_id, format_ext=format)
+            await interaction.followup.send(
+                embed=success_embed("🔴 Recording Started", f"Per-SSRC multi-track `{sess.format_ext.upper()}` session active."),
+                ephemeral=True,
+            )
+        elif action == "stop":
+            res = hub.recorder.stop_and_export(interaction.guild_id)
+            if not res.get("success"):
+                await interaction.followup.send(embed=error_embed("Not Recording", res.get("error", "No active session")), ephemeral=True)
+                return
+            await interaction.followup.send(
+                embed=success_embed(
+                    "⏹️ Recording Saved",
+                    f"Exported **{res.get('ssrc_count', 0)}** SSRC track(s) in `{res.get('format', 'flac').upper()}` "
+                    f"(`{res.get('duration_sec', 0)}s`).\nManifest: `{res.get('manifest')}`",
+                ),
+                ephemeral=True,
+            )
+        else:
+            sess = hub.recorder.get(interaction.guild_id)
+            msg = f"🔴 Active (`{sess.format_ext.upper()}`, {len(sess.ssrc_buffers)} speaker SSRC(s))" if sess else "⚪ Idle"
+            await interaction.followup.send(embed=info_embed("🎙️ Recorder Status", msg), ephemeral=True)
+
+    @djset_group.command(name="backup", description="6.7 Automated Offline DB Backup (SHA-256 GFS) & Point-in-Time Rollback")
+    @app_commands.choices(action=[
+        app_commands.Choice(name="create", value="create"),
+        app_commands.Choice(name="list", value="list"),
+        app_commands.Choice(name="restore", value="restore"),
+        app_commands.Choice(name="prune (30-day GFS)", value="prune"),
+    ])
+    async def djset_backup(
+        self,
+        interaction: discord.Interaction,
+        action: str,
+        snapshot: Optional[str] = None,
+    ) -> None:
+        await interaction.response.defer(ephemeral=True)
+        if not _is_admin(interaction.user):
+            await interaction.followup.send(embed=error_embed("Permission Denied", "Administrator permission required."), ephemeral=True)
+            return
+        from storage import StorageHub
+        hub = getattr(self.bot, "storage", None)
+        if not isinstance(hub, StorageHub):
+            hub = StorageHub(self.bot)
+            self.bot.storage = hub
+
+        if action == "create":
+            cfg = await self.bot.db.get_server_config(interaction.guild_id)
+            payload = {"guild_id": interaction.guild_id, "server_config": cfg.to_dict() if cfg else {}}
+            snap = hub.backups.create_snapshot(payload, label=f"g{interaction.guild_id}")
+            await interaction.followup.send(
+                embed=success_embed("💾 Snapshot Created", f"File: `{snap['name']}`\nSHA-256: `{snap['sha256'][:24]}…`"),
+                ephemeral=True,
+            )
+        elif action == "list":
+            snaps = hub.backups.list_snapshots()[:10]
+            lines = [f"• `{s['name']}` (`{s['sha256'][:12]}…`, {s['bytes']} B)" for s in snaps]
+            await interaction.followup.send(
+                embed=info_embed("📦 Database Snapshots", "\n".join(lines) or "No snapshots found."),
+                ephemeral=True,
+            )
+        elif action == "restore":
+            if not snapshot:
+                await interaction.followup.send(embed=error_embed("Missing Snapshot", "Provide `snapshot` filename."), ephemeral=True)
+                return
+            ok, payload, msg = hub.backups.verify_and_load_snapshot(snapshot)
+            if not ok or not payload:
+                await interaction.followup.send(embed=error_embed("Rollback Failed", msg), ephemeral=True)
+                return
+            await interaction.followup.send(
+                embed=success_embed("⏪ Point-in-Time Rollback Verified", f"Verified SHA-256 and loaded `{snapshot}`."),
+                ephemeral=True,
+            )
+        else:
+            pruned = hub.backups.apply_gfs_retention()
+            await interaction.followup.send(
+                embed=info_embed("🧹 GFS Retention Applied", f"Pruned `{pruned}` expired snapshot(s) (30-day GFS policy)."),
+                ephemeral=True,
+            )
+
+    @djset_group.command(name="exportpkg", description="6.9 Export Portable Encrypted Guild Bundle (.mbotpkg)")
+    async def djset_exportpkg(self, interaction: discord.Interaction, passphrase: Optional[str] = None) -> None:
+        await interaction.response.defer(ephemeral=True)
+        if not _is_admin(interaction.user):
+            await interaction.followup.send(embed=error_embed("Permission Denied", "Administrator permission required."), ephemeral=True)
+            return
+        import io
+        from storage import export_mbotpkg
+        cfg = await self.bot.db.get_server_config(interaction.guild_id)
+        playlists = await self.bot.db.list_playlists(interaction.user.id, interaction.guild_id, include_public=True)
+        bundle = {
+            "guild_id": interaction.guild_id,
+            "server_config": cfg.to_dict() if cfg else {},
+            "playlists": playlists,
+        }
+        raw = export_mbotpkg(bundle, passphrase=passphrase)
+        file = discord.File(io.BytesIO(raw), filename=f"guild_{interaction.guild_id}.mbotpkg")
+        await interaction.followup.send(
+            embed=success_embed(
+                "📦 Exported .mbotpkg Bundle",
+                f"SHA-256 verified archive (`{len(raw)} bytes`, encrypted=`{bool(passphrase)}`).",
+            ),
+            file=file,
+            ephemeral=True,
+        )
+
+    @djset_group.command(name="importpkg", description="6.9 Import & Verify Portable Guild Bundle (.mbotpkg)")
+    async def djset_importpkg(
+        self,
+        interaction: discord.Interaction,
+        package: discord.Attachment,
+        passphrase: Optional[str] = None,
+    ) -> None:
+        await interaction.response.defer(ephemeral=True)
+        if not _is_admin(interaction.user):
+            await interaction.followup.send(embed=error_embed("Permission Denied", "Administrator permission required."), ephemeral=True)
+            return
+        from storage import import_mbotpkg
+        raw = await package.read()
+        ok, data, msg = import_mbotpkg(raw, passphrase=passphrase)
+        if not ok or not data:
+            await interaction.followup.send(embed=error_embed("Import Failed", msg), ephemeral=True)
+            return
+        await interaction.followup.send(
+            embed=success_embed(
+                "✅ .mbotpkg Imported",
+                f"SHA-256 verified! Loaded config & `{len(data.get('playlists', []))}` playlist(s).",
+            ),
+            ephemeral=True,
+        )
+
 
 async def setup(bot: "MusicBot") -> None:
     await bot.add_cog(AdminCog(bot))

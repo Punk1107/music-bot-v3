@@ -3288,3 +3288,163 @@ class TestPhase5ServerAutomationAndGovernance:
 
 
 
+
+
+    @pytest.mark.asyncio
+    async def test_gen6_domain6_storage_recording_and_archival(self, tmp_path):
+        """Gen 6.0 Domain 6: Verify all 10 features (6.1 - 6.10) + 100-command cap."""
+        import struct
+        from unittest.mock import AsyncMock, MagicMock
+        from core.database import DatabaseManager
+        from chapters.detector import parse_silencedetect_output
+        from models.track import Track
+        from storage import (
+            StorageHub,
+            export_mbotpkg,
+            import_mbotpkg,
+            parse_cue_sheet,
+            parse_flac_tags,
+            parse_id3v2_tags,
+            rabin_karp_chunk_boundaries,
+            score_replacement_candidate,
+        )
+
+        hub = StorageHub(bot=None, data_dir=tmp_path)
+
+        # 6.1 Multi-Track Per-SSRC Voice Session Recorder
+        sess = hub.recorder.start(100, format_ext="flac")
+        sess.ingest_packet(1001, b"\x00\x01" * 1920)
+        sess.ingest_packet(1002, b"\x02\x00" * 1920)
+        rec_res = hub.recorder.stop_and_export(100)
+        assert rec_res["success"] is True
+        assert rec_res["ssrc_count"] == 2
+        assert len(rec_res["files"]) == 2
+
+        # 6.5 Native ID3v2 Binary Tag Parser (pure-Python struct)
+        tit2_payload = b"\x03Neon Nights"
+        tpe1_payload = b"\x03Synth Artist"
+        frames = (
+            b"TIT2" + struct.pack(">I", len(tit2_payload)) + b"\x00\x00" + tit2_payload
+            + b"TPE1" + struct.pack(">I", len(tpe1_payload)) + b"\x00\x00" + tpe1_payload
+        )
+        sz = len(frames)
+        synch = bytes([(sz >> 21) & 0x7F, (sz >> 14) & 0x7F, (sz >> 7) & 0x7F, sz & 0x7F])
+        id3_blob = b"ID3\x03\x00\x00" + synch + frames
+        id3_meta = parse_id3v2_tags(id3_blob)
+        assert id3_meta.title == "Neon Nights"
+        assert id3_meta.artist == "Synth Artist"
+
+        # 6.5 Native FLAC STREAMINFO + VORBIS_COMMENT Binary Parser
+        si_bytes = bytearray(34)
+        packed = (44100 << 44) | ((2 - 1) << 41) | ((16 - 1) << 36) | (44100 * 185)
+        si_bytes[10:18] = struct.pack(">Q", packed)
+        vc = struct.pack("<I", 4) + b"test" + struct.pack("<I", 2)
+        c1, c2 = b"TITLE=Lossless Anthem", b"ARTIST=Audiophile Band"
+        vc += struct.pack("<I", len(c1)) + c1 + struct.pack("<I", len(c2)) + c2
+        flac_blob = (
+            b"fLaC"
+            + bytes([0x00, 0, 0, len(si_bytes)]) + bytes(si_bytes)
+            + bytes([0x84, (len(vc) >> 16) & 0xFF, (len(vc) >> 8) & 0xFF, len(vc) & 0xFF]) + vc
+        )
+        flac_meta = parse_flac_tags(flac_blob)
+        assert flac_meta.title == "Lossless Anthem"
+        assert flac_meta.artist == "Audiophile Band"
+        assert flac_meta.sample_rate == 44100
+        assert flac_meta.duration_seconds == 185
+
+        # 6.6 Smart CUE Sheet (.cue) 75-fps Index Parser
+        cue_text = (
+            'PERFORMER "Pink Floyd"\n'
+            'TITLE "Live Rip"\n'
+            'FILE "album.flac" WAVE\n'
+            '  TRACK 01 AUDIO\n'
+            '    TITLE "Intro"\n'
+            '    INDEX 01 00:00:00\n'
+            '  TRACK 02 AUDIO\n'
+            '    TITLE "Main Theme"\n'
+            '    INDEX 01 02:30:37\n'
+        )
+        cue_entries = parse_cue_sheet(cue_text, total_duration=400.0)
+        assert len(cue_entries) == 2
+        assert abs(cue_entries[1].start_seconds - (150.0 + 37 / 75.0)) < 0.01
+        assert cue_entries[0].duration_seconds == 150
+
+        # 6.8 Rabin-Karp Rolling Hash Deduplicated Chunk Store
+        block = bytes((i * 31) % 256 for i in range(4096))
+        payload_data = block + block + b"TAIL_UNIQUE_DATA" * 64 + block
+        bounds = rabin_karp_chunk_boundaries(payload_data, modulus_bits=10, min_chunk=512, max_chunk=4096)
+        assert len(bounds) >= 2
+        res1 = hub.chunk_store.store_bytes("obj_a", payload_data, modulus_bits=10, min_chunk=512, max_chunk=4096)
+        res2 = hub.chunk_store.store_bytes("obj_b", payload_data, modulus_bits=10, min_chunk=512, max_chunk=4096)
+        assert res2.dedup_ratio == 1.0  # 100% chunk reuse on identical content
+        assert hub.chunk_store.reassemble("obj_a") == payload_data
+
+        # 6.2 Local Media Library save + tag + resolve
+        up = hub.library.save_uploaded_bytes("lossless.flac", flac_blob)
+        assert up["success"] is True
+        assert up["metadata"]["title"] == "Lossless Anthem"
+        resolved = hub.library.resolve_tracks("lossless.flac")
+        assert len(resolved) == 1 and resolved[0].title == "Lossless Anthem"
+
+        # 6.3 Smart Long-Form Resume Checkpoints (SQLite fallback DB)
+        db = DatabaseManager(str(tmp_path / "longform.db"))
+        db._mysql_available = False
+        await db.save_longform_checkpoint(100, 42, "https://pod.example/ep1.mp3", "Deep Dive Ep 1", 1245, 3600)
+        cp = await db.get_longform_checkpoint(100, 42, "https://pod.example/ep1.mp3")
+        assert cp is not None and cp["position_sec"] == 1245
+        await db.clear_longform_checkpoint(100, 42, "https://pod.example/ep1.mp3")
+        assert await db.get_longform_checkpoint(100, 42, "https://pod.example/ep1.mp3") is None
+
+        # 6.4 Silence-Based Chapter Segmentation
+        fake_stderr = (
+            "[silencedetect @ 0x1] silence_start: 118.2\n"
+            "[silencedetect @ 0x1] silence_end: 120.5 | silence_duration: 2.3\n"
+            "[silencedetect @ 0x1] silence_end: 305.0 | silence_duration: 1.9\n"
+        )
+        chs = parse_silencedetect_output(fake_stderr, total_duration=480.0)
+        assert len(chs) == 3
+        assert chs[1].start_sec == 120.5 and chs[2].start_sec == 305.0
+
+        # 6.7 Automated Offline DB Backup + SHA-256 Verification & GFS Retention
+        snap = hub.backups.create_snapshot({"guild": 100, "volume": 0.8}, label="unit")
+        ok, loaded, msg = hub.backups.verify_and_load_snapshot(snap["name"])
+        assert ok is True and loaded["volume"] == 0.8
+        assert hub.backups.apply_gfs_retention(daily_keep=7) == 0
+
+        # 6.9 Portable Encrypted .mbotpkg Bundle Export/Import
+        pkg = export_mbotpkg({"guild_id": 100, "playlists": [{"name": "Chill"}]}, passphrase="secret-key")
+        ok_bad, _, _ = import_mbotpkg(pkg, passphrase="wrong-key")
+        assert ok_bad is False
+        ok_good, unpacked, _ = import_mbotpkg(pkg, passphrase="secret-key")
+        assert ok_good is True and unpacked["playlists"][0]["name"] == "Chill"
+
+        # 6.10 Dead-Link Queue Auto-Healer
+        dead = Track(title="Lossless Anthem (Official Video)", url="dead://404", duration=185)
+        alt_bot = MagicMock()
+        alt_bot.youtube = MagicMock()
+        alt_bot.youtube.search = AsyncMock(return_value=[
+            Track(title="Unrelated Track", url="https://youtu.be/wrong", duration=400),
+            Track(title="Lossless Anthem (Audio)", url="https://youtu.be/healed", duration=186),
+        ])
+        alt_bot.sources_router = None
+        hub.healer.bot = alt_bot
+        healed = await hub.healer.find_replacement(dead)
+        assert healed is not None and "Lossless Anthem" in healed.title
+        assert score_replacement_candidate(dead, healed) >= 0.7
+
+        # Strict Discord 100 top-level global slash command cap check
+        import discord
+        from discord.ext import commands as dcommands
+        import main
+        test_bot = dcommands.Bot(command_prefix="!", intents=discord.Intents.default())
+        for cog_name in main._COGS:
+            mod = __import__(cog_name, fromlist=["setup"])
+            await mod.setup(test_bot)
+        cmds = test_bot.tree.get_commands()
+        assert len(cmds) == 100
+        dj_grp = next(c for c in cmds if c.name == "djset")
+        assert {"record", "backup", "exportpkg", "importpkg"}.issubset({s.name for s in dj_grp.commands})
+        pl_grp = next(c for c in cmds if c.name == "playlist")
+        assert {"heal", "library"}.issubset({s.name for s in pl_grp.commands})
+        pod_grp = next(c for c in cmds if c.name == "podcast")
+        assert "resume" in {s.name for s in pod_grp.commands}

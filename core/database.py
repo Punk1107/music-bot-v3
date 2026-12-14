@@ -4077,3 +4077,162 @@ class DatabaseManager:
                 return rows
             except Exception:
                 return []
+
+
+    # ── Gen 6.0 Feature 6.3: Smart Long-Form Resume Checkpoints (> 15 min) ───
+
+    async def save_longform_checkpoint(
+        self,
+        guild_id: int,
+        user_id: int,
+        track_url: str,
+        title: str,
+        position_sec: int,
+        duration_sec: int,
+    ) -> None:
+        """Save 15-second position checkpoint for long-form podcasts/audiobooks (> 15 min)."""
+        if self.is_mysql_active:
+            async def _op(conn: aiomysql.Connection, cur: aiomysql.DictCursor) -> None:
+                await cur.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS longform_checkpoints (
+                        guild_id BIGINT NOT NULL,
+                        user_id BIGINT NOT NULL,
+                        track_url VARCHAR(512) NOT NULL,
+                        title VARCHAR(255) NOT NULL,
+                        position_sec INT NOT NULL DEFAULT 0,
+                        duration_sec INT NOT NULL DEFAULT 0,
+                        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+                        PRIMARY KEY (guild_id, user_id, track_url)
+                    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+                    """
+                )
+                await cur.execute(
+                    """
+                    INSERT INTO longform_checkpoints (guild_id, user_id, track_url, title, position_sec, duration_sec)
+                    VALUES (%s, %s, %s, %s, %s, %s)
+                    ON DUPLICATE KEY UPDATE
+                        title = VALUES(title),
+                        position_sec = VALUES(position_sec),
+                        duration_sec = VALUES(duration_sec)
+                    """,
+                    (guild_id, user_id, track_url[:512], title[:255], int(position_sec), int(duration_sec)),
+                )
+            await self._run_mysql(_op, guild_id=guild_id)
+            return
+
+        async with self._sqlite_connect() as conn:
+            await conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS longform_checkpoints (
+                    guild_id INTEGER NOT NULL,
+                    user_id INTEGER NOT NULL,
+                    track_url TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    position_sec INTEGER NOT NULL DEFAULT 0,
+                    duration_sec INTEGER NOT NULL DEFAULT 0,
+                    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    PRIMARY KEY (guild_id, user_id, track_url)
+                )
+                """
+            )
+            await conn.execute(
+                """
+                INSERT INTO longform_checkpoints (guild_id, user_id, track_url, title, position_sec, duration_sec, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+                ON CONFLICT(guild_id, user_id, track_url) DO UPDATE SET
+                    title = excluded.title,
+                    position_sec = excluded.position_sec,
+                    duration_sec = excluded.duration_sec,
+                    updated_at = CURRENT_TIMESTAMP
+                """,
+                (guild_id, user_id, track_url[:512], title[:255], int(position_sec), int(duration_sec)),
+            )
+            await conn.commit()
+
+    async def get_longform_checkpoint(
+        self,
+        guild_id: int,
+        user_id: int,
+        track_url: Optional[str] = None,
+    ) -> Optional[dict]:
+        """Fetch the latest long-form resume checkpoint for a guild/user (optionally filtered by URL)."""
+        if self.is_mysql_active:
+            async def _op(conn: aiomysql.Connection, cur: aiomysql.DictCursor) -> Optional[dict]:
+                try:
+                    if track_url:
+                        await cur.execute(
+                            """
+                            SELECT guild_id, user_id, track_url, title, position_sec, duration_sec
+                            FROM longform_checkpoints
+                            WHERE guild_id = %s AND user_id = %s AND track_url = %s
+                            LIMIT 1
+                            """,
+                            (guild_id, user_id, track_url[:512]),
+                        )
+                    else:
+                        await cur.execute(
+                            """
+                            SELECT guild_id, user_id, track_url, title, position_sec, duration_sec
+                            FROM longform_checkpoints
+                            WHERE guild_id = %s AND user_id = %s
+                            ORDER BY updated_at DESC LIMIT 1
+                            """,
+                            (guild_id, user_id),
+                        )
+                    return await cur.fetchone()
+                except Exception:
+                    return None
+            return await self._run_mysql(_op, guild_id=guild_id, readonly=True)
+
+        async with self._sqlite_connect() as conn:
+            conn.row_factory = aiosqlite.Row
+            try:
+                if track_url:
+                    cur = await conn.execute(
+                        """
+                        SELECT guild_id, user_id, track_url, title, position_sec, duration_sec
+                        FROM longform_checkpoints
+                        WHERE guild_id = ? AND user_id = ? AND track_url = ?
+                        LIMIT 1
+                        """,
+                        (guild_id, user_id, track_url[:512]),
+                    )
+                else:
+                    cur = await conn.execute(
+                        """
+                        SELECT guild_id, user_id, track_url, title, position_sec, duration_sec
+                        FROM longform_checkpoints
+                        WHERE guild_id = ? AND user_id = ?
+                        ORDER BY updated_at DESC LIMIT 1
+                        """,
+                        (guild_id, user_id),
+                    )
+                row = await cur.fetchone()
+                return dict(row) if row else None
+            except Exception:
+                return None
+
+    async def clear_longform_checkpoint(self, guild_id: int, user_id: int, track_url: str) -> None:
+        """Delete a completed/restarted long-form checkpoint."""
+        if self.is_mysql_active:
+            async def _op(conn: aiomysql.Connection, cur: aiomysql.DictCursor) -> None:
+                try:
+                    await cur.execute(
+                        "DELETE FROM longform_checkpoints WHERE guild_id = %s AND user_id = %s AND track_url = %s",
+                        (guild_id, user_id, track_url[:512]),
+                    )
+                except Exception:
+                    pass
+            await self._run_mysql(_op, guild_id=guild_id)
+            return
+
+        async with self._sqlite_connect() as conn:
+            try:
+                await conn.execute(
+                    "DELETE FROM longform_checkpoints WHERE guild_id = ? AND user_id = ? AND track_url = ?",
+                    (guild_id, user_id, track_url[:512]),
+                )
+                await conn.commit()
+            except Exception:
+                pass

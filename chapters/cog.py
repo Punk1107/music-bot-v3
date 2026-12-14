@@ -70,11 +70,13 @@ class ChaptersCog(commands.Cog, name="Chapters"):
     )
     @app_commands.describe(
         jump_drop="Instantly jump to the auto-detected Drop / Chorus onset (Feature 2.12)",
+        silence_detect="Auto-segment unchaptered concerts/DJ sets using FFmpeg silencedetect (Feature 6.4)",
     )
     async def chapters(
         self,
         interaction: discord.Interaction,
         jump_drop: bool = False,
+        silence_detect: bool = False,
     ) -> None:
         await interaction.response.defer(thinking=True)
 
@@ -129,6 +131,15 @@ class ChaptersCog(commands.Cog, name="Chapters"):
                     ephemeral=True,
                 )
                 return
+
+        # Gen 6.0 Feature 6.4: Automatic Silence-Based Chapter Segmentation (silencedetect=-40dB:d=1.5)
+        if silence_detect or not chapters:
+            src_url = track.stream_url_cache or track.url
+            if silence_detect and src_url:
+                from chapters.detector import detect_silence_chapters
+                chapters = await detect_silence_chapters(
+                    src_url, total_duration=float(track.duration or 0)
+                )
 
         # Gen 6.0 Feature 2.7: Auto-segment Intro/Verse/Build-up/Drop/Outro when no YouTube chapters exist
         if not chapters:
