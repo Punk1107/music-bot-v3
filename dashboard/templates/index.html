@@ -316,6 +316,18 @@
           </div>
         </section>
 
+        <!-- 8.2 / 8.28 / 8.37 LocalFlow Visual Node-Based Automation Canvas (Offline n8n) -->
+        <section class="card studio-v3-card">
+          <div class="card-header">
+            <div class="card-title">⚡ LocalFlow Visual Automation Engine (Offline DAG)</div>
+            <div class="webgl-mode-row">
+              <button class="btn-preset" id="btn-flow-autolayout" title="Sugiyama Auto-Layout">📐 Auto-Layout</button>
+              <button class="btn-preset" id="btn-flow-undo" title="Canvas Undo">↩ Undo</button>
+            </div>
+          </div>
+          <canvas id="localflow-canvas" width="640" height="230" class="v3-canvas" aria-label="LocalFlow Visual Node Graph Editor"></canvas>
+        </section>
+
       </div>
     </div>
   </main>
@@ -361,5 +373,6 @@
   <script src="../static/js/app.js"></script>
   <script src="../static/js/visuals_v3.js"></script>
   <script src="../static/js/studio_v3.js"></script>
+  <script src="../static/js/localflow_editor.js"></script>
 </body>
 </html>

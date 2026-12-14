@@ -479,6 +479,122 @@ class DashboardRouter:
         status = 200 if res.get("success", True) else 400
         return web.json_response({"trigger": action, **res}, status=status)
 
+    # ── Gen 6.0 Domain 8: LocalFlow REST & HMAC-SHA256 Webhook Endpoints ─────
+
+    def _get_localflow_hub(self):
+        from localflow import LocalFlowHub
+        hub = getattr(self.service.bot, "localflow", None)
+        if isinstance(hub, LocalFlowHub):
+            return hub
+        hub = LocalFlowHub(self.service.bot)
+        self.service.bot.localflow = hub
+        return hub
+
+    async def api_flow_templates(self, request: web.Request) -> web.Response:
+        """Feature 8.20: List built-in zero-setup LocalFlow templates."""
+        self._require_auth(request)
+        from localflow import list_template_summaries
+        return web.json_response({"success": True, "templates": list_template_summaries()})
+
+    async def api_flow_list(self, request: web.Request) -> web.Response:
+        self._require_auth(request)
+        gid = self._parse_guild_id(request)
+        hub = self._get_localflow_hub()
+        flows = [bp.to_dict() for bp in hub.list_workflows(gid)]
+        return web.json_response({"success": True, "flows": flows, "total": len(flows)})
+
+    async def api_flow_save(self, request: web.Request) -> web.Response:
+        self._require_auth(request)
+        gid = self._parse_guild_id(request)
+        body = await self._parse_json_body(request)
+        from localflow import WorkflowBlueprint, topological_sort_kahn
+        body["guild_id"] = gid
+        try:
+            bp = WorkflowBlueprint.from_dict(body)
+            topological_sort_kahn(bp)  # 8.1 validate DAG acyclicity on save
+        except Exception as exc:
+            return web.json_response({"success": False, "error": str(exc)}, status=400)
+        hub = self._get_localflow_hub()
+        saved = hub.save_workflow(bp)
+        return web.json_response({"success": True, "flow": saved.to_dict()})
+
+    async def api_flow_run(self, request: web.Request) -> web.Response:
+        self._require_auth(request)
+        gid = self._parse_guild_id(request)
+        body = await self._parse_json_body(request)
+        flow_id = str(body.get("flow_id") or "")
+        hub = self._get_localflow_hub()
+        bp = hub.get_workflow(gid, flow_id)
+        if bp is None:
+            return web.json_response({"success": False, "error": "flow_not_found"}, status=404)
+        rec = await hub.engine.execute(
+            bp,
+            body.get("payload", {}),
+            dry_run=bool(body.get("dry_run", False)),
+            start_from_node=body.get("start_from_node"),
+        )
+        return web.json_response({
+            "success": rec.status in ("ok", "dry_run"),
+            "run_id": rec.run_id,
+            "status": rec.status,
+            "duration_ms": rec.duration_ms,
+            "final_output": rec.final_output,
+            "compensated_nodes": rec.compensated_nodes,
+            "error": rec.error,
+        })
+
+    async def api_flow_webhook(self, request: web.Request) -> web.Response:
+        """Feature 8.7: Incoming HMAC-SHA256 verified LocalFlow webhook endpoint."""
+        from localflow import verify_hmac_webhook
+        flow_id = request.match_info.get("flow_id", "")
+        hub = self._get_localflow_hub()
+        bp = hub.get_workflow_by_id(flow_id)
+        if bp is None:
+            return web.json_response({"success": False, "error": "flow_not_found"}, status=404)
+        raw_body = await request.read()
+        sig = request.headers.get("X-LocalFlow-Signature", "") or request.headers.get("X-Hub-Signature-256", "")
+        if bp.webhook_secret and not verify_hmac_webhook(bp.webhook_secret, raw_body, sig):
+            return web.json_response({"success": False, "error": "invalid_hmac_signature"}, status=401)
+        try:
+            payload = json.loads(raw_body.decode("utf-8")) if raw_body else {}
+        except Exception:
+            payload = {"raw": raw_body.decode("utf-8", errors="ignore")}
+        rec = await hub.engine.execute(bp, payload)
+        return web.json_response({"success": rec.status == "ok", "run_id": rec.run_id, "output": rec.final_output})
+
+    async def api_flow_profile(self, request: web.Request) -> web.Response:
+        """Feature 8.37: Live P² heatmap + offline SVG execution flamegraph."""
+        self._require_auth(request)
+        flow_id = request.match_info.get("flow_id", "")
+        hub = self._get_localflow_hub()
+        heatmap = hub.engine.profiler.heatmap(flow_id)
+        runs = hub.engine.get_run_history(flow_id=flow_id, limit=1)
+        from localflow import NodeExecutionTrace
+        svg = ""
+        if runs:
+            traces = [
+                NodeExecutionTrace(
+                    node_id=t["node_id"],
+                    node_type=t["node_type"],
+                    status=t["status"],
+                    duration_ms=float(t.get("duration_ms", 0.0)),
+                )
+                for t in runs[0].get("traces", [])
+            ]
+            svg = hub.engine.profiler.render_flamegraph_svg(traces)
+        return web.json_response({"success": True, "flow_id": flow_id, "heatmap": heatmap, "flamegraph_svg": svg})
+
+    async def api_flow_verify(self, request: web.Request) -> web.Response:
+        """Feature 8.40: Built-in workflow unit test runner endpoint."""
+        self._require_auth(request)
+        flow_id = request.match_info.get("flow_id", "")
+        hub = self._get_localflow_hub()
+        bp = hub.get_workflow_by_id(flow_id)
+        if bp is None:
+            return web.json_response({"success": False, "error": "flow_not_found"}, status=404)
+        report = await hub.engine.verify_workflow(bp)
+        return web.json_response({"success": report["all_passed"], **report})
+
     # ── Router Registration ───────────────────────────────────────────────────
 
     def register_routes(self, app: web.Application) -> None:
@@ -537,3 +653,12 @@ class DashboardRouter:
 
         # Gen 6.0 Feature 7.8: Event-Triggered Local Playback Webhooks
         app.router.add_post("/api/v1/guild/{id}/trigger", self.api_webhook_trigger)
+
+        # Gen 6.0 Domain 8: LocalFlow Visual Automation Engine API & HMAC Webhooks
+        app.router.add_get("/api/v1/flow/templates", self.api_flow_templates)
+        app.router.add_get("/api/v1/flow/{id}/list", self.api_flow_list)
+        app.router.add_post("/api/v1/flow/{id}/save", self.api_flow_save)
+        app.router.add_post("/api/v1/flow/{id}/run", self.api_flow_run)
+        app.router.add_post("/api/v1/flow/{flow_id}/hook", self.api_flow_webhook)
+        app.router.add_get("/api/v1/flow/{flow_id}/profile", self.api_flow_profile)
+        app.router.add_post("/api/v1/flow/{flow_id}/verify", self.api_flow_verify)

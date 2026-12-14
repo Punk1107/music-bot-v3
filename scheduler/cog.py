@@ -210,6 +210,112 @@ class SchedulerCog(commands.Cog, name="Scheduler"):
         state = f"**ENABLED** (`{curfew.start_hour:02d}:00–{curfew.end_hour:02d}:00 UTC`, max volume `{int(curfew.max_volume * 100)}%`)" if enabled else "**DISABLED**"
         await interaction.followup.send(f"🌙 Quiet Hours Curfew is now {state}.", ephemeral=True)
 
+    # ── Gen 6.0 Domain 8: LocalFlow Visual Automation Slash Subcommands ──────
+
+    def _get_flow_hub(self):
+        from localflow import LocalFlowHub
+        hub = getattr(self.bot, "localflow", None)
+        if isinstance(hub, LocalFlowHub):
+            return hub
+        hub = LocalFlowHub(self.bot)
+        self.bot.localflow = hub
+        return hub
+
+    @schedule_group.command(name="flow_list", description="8.1 List all LocalFlow automation workflows for this server")
+    async def flow_list(self, interaction: discord.Interaction) -> None:
+        await interaction.response.defer(ephemeral=True)
+        hub = self._get_flow_hub()
+        flows = hub.list_workflows(interaction.guild_id)
+        if not flows:
+            await interaction.followup.send("⚡ No LocalFlow workflows installed yet. Try `/schedule flow_template`!", ephemeral=True)
+            return
+        lines = [f"• `{bp.flow_id}` — **{bp.name}** (`v{bp.version}`, {len(bp.nodes)} nodes, enabled=`{bp.enabled}`)" for bp in flows[:15]]
+        await interaction.followup.send("⚡ **LocalFlow Workflows:**\n" + "\n".join(lines), ephemeral=True)
+
+    @schedule_group.command(name="flow_template", description="8.20 Install a zero-setup built-in LocalFlow automation template")
+    @app_commands.choices(template=[
+        app_commands.Choice(name="Auto-Night-Mode Curfew", value="auto_night_curfew"),
+        app_commands.Choice(name="Smart BPM Energy Matcher", value="smart_bpm_energy"),
+        app_commands.Choice(name="VIP Entry Theme", value="vip_entry_theme"),
+        app_commands.Choice(name="Anti-AFK Queue Archiver", value="anti_afk_archiver"),
+        app_commands.Choice(name="Network Self-Healer", value="network_self_healer"),
+        app_commands.Choice(name="Friday Sunset Synthwave Lounge (NOAA)", value="friday_sunset_synthwave"),
+    ])
+    async def flow_template(self, interaction: discord.Interaction, template: str) -> None:
+        await interaction.response.defer(ephemeral=True)
+        if not _is_admin(interaction.user):
+            await interaction.followup.send("❌ Administrator permission required.", ephemeral=True)
+            return
+        hub = self._get_flow_hub()
+        bp = hub.install_template(interaction.guild_id, template)
+        if bp is None:
+            await interaction.followup.send(f"❌ Template `{template}` not found.", ephemeral=True)
+            return
+        await interaction.followup.send(
+            f"✅ Installed LocalFlow template **{bp.name}** (`{bp.flow_id}`, {len(bp.nodes)} nodes).",
+            ephemeral=True,
+        )
+
+    @schedule_group.command(name="flow_test", description="8.18 Dry-Run Simulator & Mock Event Injector for a LocalFlow workflow")
+    async def flow_test(self, interaction: discord.Interaction, flow_id: str) -> None:
+        await interaction.response.defer(ephemeral=True)
+        hub = self._get_flow_hub()
+        bp = hub.get_workflow(interaction.guild_id, flow_id)
+        if bp is None:
+            await interaction.followup.send(f"❌ Workflow `{flow_id}` not found.", ephemeral=True)
+            return
+        rec = await hub.engine.execute(bp, {"bpm": 135, "simulated": True}, dry_run=True)
+        await interaction.followup.send(
+            f"🧪 Dry-Run `{bp.flow_id}` → status=`{rec.status}`, steps=`{len(rec.traces)}`, duration=`{rec.duration_ms}ms`.",
+            ephemeral=True,
+        )
+
+    @schedule_group.command(name="flow_verify", description="8.40 Run LocalFlow built-in offline unit test suite across all guild workflows")
+    async def flow_verify(self, interaction: discord.Interaction) -> None:
+        await interaction.response.defer(ephemeral=True)
+        hub = self._get_flow_hub()
+        flows = hub.list_workflows(interaction.guild_id)
+        if not flows:
+            await interaction.followup.send("ℹ️ No workflows to verify.", ephemeral=True)
+            return
+        passed_flows = 0
+        lines = []
+        for bp in flows:
+            rep = await hub.engine.verify_workflow(bp)
+            if rep["all_passed"]:
+                passed_flows += 1
+            icon = "✅" if rep["all_passed"] else "❌"
+            lines.append(f"{icon} `{bp.flow_id}`: {rep['passed']}/{rep['total']} fixture(s)")
+        await interaction.followup.send(
+            f"🧪 **LocalFlow Verify-All ({passed_flows}/{len(flows)} passed):**\n" + "\n".join(lines[:15]),
+            ephemeral=True,
+        )
+
+    @schedule_group.command(name="flow_dlq", description="8.16 View or replay Dead-Letter Queue (DLQ) failed LocalFlow runs")
+    async def flow_dlq(self, interaction: discord.Interaction) -> None:
+        await interaction.response.defer(ephemeral=True)
+        hub = self._get_flow_hub()
+        items = [d for d in hub.engine.dlq if d.get("guild_id") == interaction.guild_id][-10:]
+        if not items:
+            await interaction.followup.send("✅ LocalFlow Dead-Letter Queue is empty.", ephemeral=True)
+            return
+        lines = [f"• `{it['flow_id']}` failed at `{it['failed_node']}`: {it['error'][:60]}" for it in items]
+        await interaction.followup.send("📮 **LocalFlow DLQ:**\n" + "\n".join(lines), ephemeral=True)
+
+    @schedule_group.command(name="macro", description="8.22 Execute a Declarative LocalFlow Slash Macro workflow")
+    async def flow_macro(self, interaction: discord.Interaction, name: str, args: str = "") -> None:
+        await interaction.response.defer(ephemeral=True)
+        hub = self._get_flow_hub()
+        bp = hub.get_macro_workflow(interaction.guild_id, name)
+        if bp is None:
+            await interaction.followup.send(f"❌ Macro workflow `{name}` not found.", ephemeral=True)
+            return
+        rec = await hub.engine.execute(bp, {"args": args, "user_id": interaction.user.id})
+        await interaction.followup.send(
+            f"⚡ Macro **{bp.name}** finished (`{rec.status}` in `{rec.duration_ms}ms`).",
+            ephemeral=True,
+        )
+
 
 async def setup(bot: "MusicBot") -> None:
     await bot.add_cog(SchedulerCog(bot))
