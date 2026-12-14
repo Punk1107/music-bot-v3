@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import math
 import shlex
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Optional, Sequence
 
 from models.enums import AudioEffect, AudioQuality
 
@@ -118,7 +118,7 @@ class AudioEffectsProcessor:
 
     def build_ffmpeg_options(
         self,
-        effects:          list[AudioEffect] = (),
+        effects:          Sequence[AudioEffect] = (),
         volume:           float             = 1.0,
         quality:          AudioQuality      = AudioQuality.HIGH,
         seek_sec:         int               = 0,
@@ -322,7 +322,7 @@ class AudioEffectsProcessor:
             # 1.11: Multi-Band 4× Oversampled True-Peak Anti-Intersample Limiter (≤ −1.0 dBTP)
             if dsp_state is not None:
                 _add_linear(build_true_peak_filter(dsp_state.true_peak_limiter))
-        else:
+        elif dsp_state is not None:
             # 1.19: Loudness-Matched Instant A/B Compare (DRY bypass + ΔG_RMS auto-makeup gain)
             from dsp.filters import estimate_dsp_gain_delta_db
             if dsp_state.last_dry_rms_db is not None and dsp_state.last_wet_rms_db is not None:

@@ -41,6 +41,8 @@ class Track:
     detected_bpm:       Optional[float]          = field(default=None, repr=False)
     audio_profile:      Optional[Any]            = field(default=None, repr=False)
     waveform_peaks:     Optional[list[float]]    = field(default=None, repr=False)
+    _resume_offset:     int                      = field(default=0, repr=False)
+    _skip_votes:        set[int]                 = field(default_factory=set, repr=False)
 
     # ── Serialisation ─────────────────────────────────────────────────────────
 
@@ -86,7 +88,7 @@ class Track:
     @property
     def duration_str(self) -> str:
         """HH:MM:SS or MM:SS formatted duration."""
-        secs = max(0, int(self.duration))
+        secs = max(0, self.duration)
         h, rem = divmod(secs, 3600)
         m, s   = divmod(rem, 60)
         if h:

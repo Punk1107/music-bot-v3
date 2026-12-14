@@ -10,7 +10,7 @@ import logging
 import time
 from collections import deque
 from dataclasses import dataclass, field
-from typing import Any, Optional, Sequence
+from typing import Any, Mapping, Optional, Sequence
 
 import discord
 
@@ -95,7 +95,7 @@ class SmartFollowMeTracker:
     def evaluate_migration(
         self,
         current_channel_id: int,
-        channel_members_map: dict[int, Sequence[int]],
+        channel_members_map: Mapping[int, Sequence[int]],
         *,
         now: Optional[float] = None,
     ) -> Optional[int]:

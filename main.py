@@ -25,10 +25,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import os
 import traceback
 from datetime import datetime, timezone
-from typing import Any, Optional
+from typing import Any, Optional, cast
 
 import discord
 from discord.ext import commands, tasks
@@ -45,15 +44,12 @@ from core.circuit_breaker import CircuitBreaker
 from core.nlu            import NLUPipeline
 from core.player         import GuildPlayer
 from core.ffmpeg_pool    import FFmpegWarmPool       # Tier-S+ F13
-from core.media_cache    import (                    # Tier-S+ F14 F15
-    prewarm_queue_thumbnails, bg_refresh_metadata, prune_caches as prune_media_caches,
-    cache_stats as media_cache_stats,
-)
+from core.media_cache    import prune_caches as prune_media_caches  # Tier-S+ F14 F15
 from core.i18n import get_locale, get_locale_sync, t
-from core.lru_cache      import check_memory_pressure, combined_stats as lru_stats  # F31 F32
+from core.lru_cache      import check_memory_pressure, combined_stats  # F31 F32
 from core.self_test      import run_self_test, SelfTestReport                        # F34
 from core.stability      import (                    # Stability suite
-    ExceptionKind, classify_exception, log_with_kind,
+    ExceptionKind, log_with_kind,
     DeadTaskWatchdog, MemoryLeakDetector,
 )
 from core import metrics as metrics_module           # Runtime metrics snapshots
@@ -71,6 +67,28 @@ from governance          import GovernanceHub        # Gen 6.0 Domain 4: Governa
 
 setup_logging()
 logger = logging.getLogger(__name__)
+
+
+def _get_voice_client(guild: Optional[discord.Guild]) -> Optional[discord.VoiceClient]:
+    """Return a guild's active voice client narrowed from VoiceProtocol."""
+    if guild is None or guild.voice_client is None:
+        return None
+    return cast(discord.VoiceClient, guild.voice_client)
+
+
+def _get_voice_channel(
+    vc: Optional[discord.VoiceClient],
+) -> Optional[discord.VoiceChannel | discord.StageChannel]:
+    """Return a voice client's channel narrowed from Connectable."""
+    if vc is None or vc.channel is None:
+        return None
+    ch: Any = vc.channel
+    return ch
+
+
+def _get_music_cog(bot: Any) -> Optional[Any]:
+    """Return the loaded Music cog for internal playback dispatch."""
+    return bot.cogs.get("Music")
 
 # ── Cogs to load ─────────────────────────────────────────────────────────────
 
@@ -126,12 +144,19 @@ class MusicBot(commands.Bot):
         intents.voice_states    = True
         intents.guilds          = True
 
-        super().__init__(
-            command_prefix  = commands.when_mentioned,
-            intents         = intents,
-            help_command    = None,
-            application_id  = config.APP_ID,
-        )
+        if config.APP_ID is not None:
+            super().__init__(
+                command_prefix  = commands.when_mentioned,
+                intents         = intents,
+                help_command    = None,
+                application_id  = config.APP_ID,
+            )
+        else:
+            super().__init__(
+                command_prefix  = commands.when_mentioned,
+                intents         = intents,
+                help_command    = None,
+            )
 
         # ── Service singletons ────────────────────────────────────────────────
         self.db:             DatabaseManager     = DatabaseManager()
@@ -185,6 +210,7 @@ class MusicBot(commands.Bot):
 
         # ── Gen 6.0 Feature 1.2: Smart Voice Ducking Coordinator ─────────────
         self.voice_ducker: VoiceDucker = VoiceDucker(self)
+        self.radio_watchdog: Optional[Any] = None
 
         # ── Gen 6.0 Domain 6: Local Media Storage, Recorder & Archival Hub ───
         from storage import StorageHub
@@ -216,12 +242,17 @@ class MusicBot(commands.Bot):
             task = coro_or_task
         self._background_tasks.add(task)
 
-        def _on_done(t: asyncio.Task) -> None:
-            self._background_tasks.discard(t)
-            if not t.cancelled():
-                exc = t.exception()
+        def _on_done(done_task: asyncio.Task) -> None:
+            self._background_tasks.discard(done_task)
+            if not done_task.cancelled():
+                exc = done_task.exception()
                 if exc:
-                    logger.error("Background task '%s' raised an unhandled error: %s", t.get_name(), exc, exc_info=exc)
+                    logger.error(
+                        "Background task '%s' raised an unhandled error: %s",
+                        done_task.get_name(),
+                        exc,
+                        exc_info=exc,
+                    )
 
         task.add_done_callback(_on_done)
         return task
@@ -241,15 +272,14 @@ class MusicBot(commands.Bot):
             if not cfg.clean_mode or not cfg.board_message_id or not cfg.request_channel_id:
                 return
             channel = self.get_channel(cfg.request_channel_id)
-            if not channel:
+            if channel is None or not hasattr(channel, "fetch_message"):
                 return
             try:
-                board_msg = await channel.fetch_message(cfg.board_message_id)
+                board_msg = await cast(Any, channel).fetch_message(cfg.board_message_id)
             except (discord.NotFound, discord.Forbidden):
                 return
             from utils.embeds import request_channel_board_embed
             from utils.views import CleanBoardControlView
-            from core.i18n import get_locale
             player = self.get_player(guild_id)
             locale = await get_locale(guild_id, self.db)
             embed = request_channel_board_embed(player, locale=locale)
@@ -301,7 +331,8 @@ class MusicBot(commands.Bot):
 
         # Log Discord Voice E2EE (DAVE) library readiness
         try:
-            import davey  # type: ignore[import-not-found]
+            import importlib
+            davey = importlib.import_module("davey")
             logger.info("✅ Discord Voice DAVE E2EE library loaded (davey=%s)", getattr(davey, "__version__", "installed"))
         except ImportError:
             logger.warning("⚠️ 'davey' package is NOT installed — Discord voice connections may fail with code 4017!")
@@ -391,26 +422,28 @@ class MusicBot(commands.Bot):
             self.task_watchdog.stop()
 
         _task_loops = [
-            t for t in [
+            loop_obj for loop_obj in [
                 self._idle_check, self._queue_save, self._np_refresh,
                 self._cache_prune, self._analytics_prune,
                 self._session_heartbeat, self._scheduled_playback,
                 self._memory_pressure, self._metrics_snapshot,
                 self._memory_leak_detect, self._dead_task_watchdog,
             ]
-            if t is not None
+            if loop_obj is not None
         ]
-        for t in _task_loops:
-            t.cancel()
-        await asyncio.gather(
-            *[t.get_task() for t in _task_loops if t.get_task() is not None],
-            return_exceptions=True,
-        )
+        for loop_obj in _task_loops:
+            loop_obj.cancel()
+        pending_loop_tasks = [
+            tk for loop_obj in _task_loops
+            if (tk := loop_obj.get_task()) is not None
+        ]
+        if pending_loop_tasks:
+            await asyncio.gather(*pending_loop_tasks, return_exceptions=True)
 
         current_task  = asyncio.current_task()
         floating_tasks = [
-            t for t in asyncio.all_tasks()
-            if t is not current_task and not t.done()
+            task_item for task_item in asyncio.all_tasks()
+            if task_item is not current_task and not task_item.done()
         ]
         if floating_tasks:
             logger.info(
@@ -424,8 +457,9 @@ class MusicBot(commands.Bot):
         for guild_id, player in list(self._players.items()):
             if player.now_playing or player.queue:
                 guild = self.get_guild(guild_id)
-                vc    = guild.voice_client if guild else None
-                channel_id      = vc.channel.id if vc else (player.last_channel_id or 0)
+                vc    = _get_voice_client(guild)
+                vc_ch = _get_voice_channel(vc)
+                channel_id      = vc_ch.id if vc_ch else (player.last_channel_id or 0)
                 text_channel_id = player.text_channel.id if player.text_channel else 0
                 try:
                     await self.db.save_session_state(
@@ -444,7 +478,7 @@ class MusicBot(commands.Bot):
 
         # Disconnect all voice clients with per-guild timeout
         for guild in self.guilds:
-            vc = guild.voice_client
+            vc = _get_voice_client(guild)
             if vc and vc.is_connected():
                 try:
                     await asyncio.wait_for(vc.disconnect(force=True), timeout=5.0)
@@ -453,6 +487,13 @@ class MusicBot(commands.Bot):
 
         # Tier-S+ F13: Close FFmpeg warm pool
         await self.ffmpeg_pool.close()
+
+        # Gen 6.0 Domain 7: Close SharedMemory IPC audio cache cleanly
+        try:
+            if getattr(self, "ha", None) is not None:
+                self.ha.close()
+        except Exception as exc:
+            logger.warning("HA runtime close error on shutdown: %s", exc)
 
         # Stop webserver (closes WebSocket connections gracefully)
         try:
@@ -497,9 +538,10 @@ class MusicBot(commands.Bot):
 
     async def on_ready(self) -> None:
         self.gateway_monitor.record_latency(self.latency)
+        user_id = self.user.id if self.user else 0
         logger.info(
             "✅ Logged in as %s (ID: %d) | %d guilds",
-            self.user, self.user.id, len(self.guilds)
+            self.user, user_id, len(self.guilds)
         )
         await self.change_presence(
             activity=discord.Activity(
@@ -537,9 +579,9 @@ class MusicBot(commands.Bot):
 
                     restored_tracks = []
                     if state["now_playing"]:
-                        t = state["now_playing"]
-                        t._resume_offset = state["elapsed_secs"]
-                        restored_tracks.append(t)
+                        restored_np = state["now_playing"]
+                        restored_np._resume_offset = state["elapsed_secs"]
+                        restored_tracks.append(restored_np)
                     restored_tracks.extend(state["queue"])
 
                     if restored_tracks:
@@ -557,11 +599,11 @@ class MusicBot(commands.Bot):
                         if getattr(cfg, "auto_resume", True) and state.get("channel_id"):
                             vc_ch = guild.get_channel(state["channel_id"])
                             if vc_ch and hasattr(vc_ch, "connect"):
-                                vc = guild.voice_client
+                                vc = _get_voice_client(guild)
                                 if not vc or not vc.is_connected():
-                                    vc = await vc_ch.connect(timeout=10.0)
+                                    vc = cast(discord.VoiceClient, await cast(Any, vc_ch).connect(timeout=10.0))
                                     player.last_channel_id = vc_ch.id
-                                music_cog = self.cogs.get("Music")
+                                music_cog = _get_music_cog(self)
                                 if music_cog and (not vc or (not vc.is_playing() and not vc.is_paused())):
                                     await music_cog._play_next(guild.id)
                                     logger.info(
@@ -617,9 +659,9 @@ class MusicBot(commands.Bot):
         """Track idle state and handle bot's own voice disconnects (Feature 12)."""
         guild  = member.guild
         player = self.get_player(guild.id)
-        vc     = guild.voice_client
+        vc     = _get_voice_client(guild)
 
-        if member.id == self.user.id:
+        if self.user is not None and member.id == self.user.id:
             was_connected = before.channel is not None
             now_connected = after.channel  is not None
 
@@ -645,7 +687,7 @@ class MusicBot(commands.Bot):
                         curr._resume_offset = max(0, player.elapsed_seconds)
                         player._queue.appendleft(curr)
                         player.now_playing = None
-                    music_cog = self.cogs.get("Music")
+                    music_cog = _get_music_cog(self)
                     if music_cog:
                         async def _delayed_resume(gid: int) -> None:
                             await asyncio.sleep(2)
@@ -656,7 +698,8 @@ class MusicBot(commands.Bot):
         if member.bot:
             return
 
-        if not vc or not vc.channel:
+        vc_ch = _get_voice_channel(vc)
+        if not vc or not vc_ch:
             return
 
         # Gen 6.0 Feature 1.2: Smart Voice Ducking & DJ Auto-Talkover
@@ -668,7 +711,7 @@ class MusicBot(commands.Bot):
 
         # Gen 6.0 Feature 4.5: Auto-Dynamic Voice Channel Migration (Smart Follow-Me)
         gov = getattr(self, "governance", None)
-        if gov is not None and vc and vc.channel:
+        if gov is not None and vc and vc_ch:
             try:
                 fm = gov.get_guild(guild.id).follow_me
                 if fm.enabled:
@@ -676,17 +719,17 @@ class MusicBot(commands.Bot):
                         ch.id: [m.id for m in ch.members if not m.bot]
                         for ch in guild.voice_channels
                     }
-                    dest_id = fm.evaluate_migration(vc.channel.id, ch_map)
+                    dest_id = fm.evaluate_migration(vc_ch.id, ch_map)
                     if dest_id is not None:
                         dest_ch = guild.get_channel(dest_id)
                         if dest_ch and hasattr(vc, "move_to"):
-                            await vc.move_to(dest_ch)
+                            await vc.move_to(cast(Any, dest_ch))
                             player.last_channel_id = dest_ch.id
                             logger.info("Smart Follow-Me: migrated guild %d to %s", guild.id, dest_ch.name)
             except Exception as fm_exc:
                 logger.debug("Smart Follow-Me check skipped: %s", fm_exc)
 
-        non_bot_members = [m for m in vc.channel.members if not m.bot]
+        non_bot_members = [m for m in vc_ch.members if not m.bot]
         human_count = len(non_bot_members)
 
         # ── F18: Auto Pause / Resume ──────────────────────────────────────────
@@ -719,10 +762,11 @@ class MusicBot(commands.Bot):
                         _guild  = self.get_guild(gid)
                         if not _guild:
                             return
-                        _vc2 = _guild.voice_client
-                        if not _vc2 or not _vc2.is_connected():
+                        _vc2 = _get_voice_client(_guild)
+                        _vc2_ch = _get_voice_channel(_vc2)
+                        if not _vc2 or not _vc2.is_connected() or not _vc2_ch:
                             return
-                        still_alone = all(m.bot for m in _vc2.channel.members)
+                        still_alone = all(m.bot for m in _vc2_ch.members)
                         if still_alone:
                             logger.info("guild %d: Auto-leaving — alone for 90s", gid)
                             if _player.text_channel:
@@ -737,8 +781,9 @@ class MusicBot(commands.Bot):
                             _player.cancel_prefetch()
                             if getattr(_player, "is_radio_mode", False):
                                 _player.is_radio_mode = False
-                                if getattr(self, "radio_watchdog", None):
-                                    self.radio_watchdog.unregister(gid)
+                                rw = getattr(self, "radio_watchdog", None)
+                                if rw:
+                                    rw.unregister(gid)
                             _player.reset()
                             _player.intentional_disconnect = True
                             if _vc2.is_playing() or _vc2.is_paused():
@@ -800,6 +845,10 @@ class MusicBot(commands.Bot):
         """Process a message in the request channel."""
         from models.enums import NLUIntent
 
+        guild = message.guild
+        if guild is None:
+            return
+
         content = message.content.strip()
         if not content:
             return
@@ -810,26 +859,27 @@ class MusicBot(commands.Bot):
             pass
 
         try:
-            cfg = await self.db.get_server_config(message.guild.id)
+            cfg = await self.db.get_server_config(guild.id)
         except Exception:
             cfg = None
 
-        locale = get_locale_sync(message.guild.id)
+        locale = get_locale_sync(guild.id)
 
         async def _update_clean_board_if_needed() -> None:
-            if not cfg or not getattr(cfg, "clean_mode", False) or not getattr(cfg, "board_message_id", None):
+            board_msg_id = getattr(cfg, "board_message_id", None) if cfg else None
+            if not cfg or not getattr(cfg, "clean_mode", False) or not board_msg_id:
                 return
             try:
                 from utils.embeds import request_channel_board_embed
                 from utils.views import CleanBoardControlView
                 board_msg = None
                 try:
-                    board_msg = await message.channel.fetch_message(cfg.board_message_id)
+                    board_msg = await message.channel.fetch_message(board_msg_id)
                 except Exception:
                     pass
-                player = self.get_player(message.guild.id)
+                player = self.get_player(guild.id)
                 embed = request_channel_board_embed(player, locale=locale)
-                view = CleanBoardControlView(self, message.guild.id)
+                view = CleanBoardControlView(self, guild.id)
                 if board_msg:
                     await board_msg.edit(embed=embed, view=view)
                 else:
@@ -842,7 +892,9 @@ class MusicBot(commands.Bot):
         result = self.nlu.parse(content)
         query: Optional[str] = None
 
-        vc_current = message.guild.voice_client
+        vc_current = _get_voice_client(guild)
+        vc_current_ch = _get_voice_channel(vc_current)
+        author_voice: Optional[discord.VoiceState] = getattr(message.author, "voice", None)
         if result.intent in (
             NLUIntent.SKIP,
             NLUIntent.PAUSE,
@@ -852,16 +904,16 @@ class MusicBot(commands.Bot):
             NLUIntent.LOOP,
             NLUIntent.SHUFFLE,
         ):
-            if not getattr(message.author, "voice", None) or not message.author.voice.channel:
+            if not author_voice or not author_voice.channel:
                 try:
                     await message.channel.send(f"❌ {t('error.not_in_voice', locale)}", delete_after=5)
                 except Exception:
                     pass
                 return
-            if vc_current and vc_current.channel and message.author.voice.channel != vc_current.channel:
+            if vc_current_ch and author_voice.channel != vc_current_ch:
                 try:
                     await message.channel.send(
-                        f"❌ {t('error.wrong_channel', locale, channel=vc_current.channel.name)}",
+                        f"❌ {t('error.wrong_channel', locale, channel=vc_current_ch.name)}",
                         delete_after=5,
                     )
                 except Exception:
@@ -871,14 +923,14 @@ class MusicBot(commands.Bot):
         if result.intent == NLUIntent.PLAY and result.query:
             query = result.query
         elif result.intent == NLUIntent.SKIP:
-            guild = message.guild
-            vc    = guild.voice_client
-            player = self.get_player(message.guild.id)
+            vc = _get_voice_client(guild)
+            player = self.get_player(guild.id)
             player.cancel_prefetch()
             if getattr(player, "is_radio_mode", False) and len(player) == 0:
                 player.is_radio_mode = False
-                if getattr(self, "radio_watchdog", None):
-                    self.radio_watchdog.unregister(message.guild.id)
+                rw = getattr(self, "radio_watchdog", None)
+                if rw:
+                    rw.unregister(guild.id)
             if vc and (vc.is_playing() or vc.is_paused()):
                 vc.stop()
             if cfg and cfg.clean_mode:
@@ -890,8 +942,8 @@ class MusicBot(commands.Bot):
                     pass
             return
         elif result.intent == NLUIntent.PAUSE:
-            player = self.get_player(message.guild.id)
-            vc = message.guild.voice_client
+            player = self.get_player(guild.id)
+            vc = _get_voice_client(guild)
             if vc and vc.is_playing():
                 vc.pause()
                 player.pause()
@@ -904,8 +956,8 @@ class MusicBot(commands.Bot):
                     pass
             return
         elif result.intent == NLUIntent.RESUME:
-            player = self.get_player(message.guild.id)
-            vc = message.guild.voice_client
+            player = self.get_player(guild.id)
+            vc = _get_voice_client(guild)
             if vc and vc.is_paused():
                 vc.resume()
                 player.resume()
@@ -918,18 +970,17 @@ class MusicBot(commands.Bot):
                     pass
             return
         elif result.intent == NLUIntent.VOLUME and (result.volume is not None or result.volume_dir is not None):
-            player = self.get_player(message.guild.id)
+            player = self.get_player(guild.id)
             if result.volume is not None:
-                clamped_vol = max(0, min(200, int(result.volume)))
+                clamped_vol = max(0, min(200, result.volume))
             elif result.volume_dir == "up":
-                clamped_vol = max(0, min(200, int(round(player.volume * 100)) + 10))
+                clamped_vol = max(0, min(200, round(player.volume * 100) + 10))
             else:
-                clamped_vol = max(0, min(200, int(round(player.volume * 100)) - 10))
+                clamped_vol = max(0, min(200, round(player.volume * 100) - 10))
             player.volume = clamped_vol / 100.0
-            guild = message.guild
-            vc = guild.voice_client if guild else None
+            vc = _get_voice_client(guild)
             if vc and vc.source and hasattr(vc.source, "volume"):
-                vc.source.volume = player.volume
+                setattr(vc.source, "volume", player.volume)
             if cfg and cfg.clean_mode:
                 await _update_clean_board_if_needed()
             else:
@@ -939,22 +990,22 @@ class MusicBot(commands.Bot):
                     pass
             return
         elif result.intent == NLUIntent.STOP:
-            player = self.get_player(message.guild.id)
+            player = self.get_player(guild.id)
             player.cancel_prefetch()
             if getattr(player, "is_radio_mode", False):
                 player.is_radio_mode = False
                 rw = getattr(self, "radio_watchdog", None)
                 if rw:
-                    rw.unregister(message.guild.id)
+                    rw.unregister(guild.id)
             player.reset()
-            vc = message.guild.voice_client
+            vc = _get_voice_client(guild)
             if vc and (vc.is_playing() or vc.is_paused()):
                 vc.stop()
             if hasattr(self, "db") and self.db:
                 if hasattr(self.db, "clear_queue"):
-                    self.track_task(self.db.clear_queue(message.guild.id))
+                    self.track_task(self.db.clear_queue(guild.id))
                 if hasattr(self.db, "clear_session_state"):
-                    self.track_task(self.db.clear_session_state(message.guild.id))
+                    self.track_task(self.db.clear_session_state(guild.id))
             if cfg and cfg.clean_mode:
                 await _update_clean_board_if_needed()
             else:
@@ -965,7 +1016,7 @@ class MusicBot(commands.Bot):
             return
         elif result.intent == NLUIntent.LOOP:
             from models.enums import LoopMode
-            player = self.get_player(message.guild.id)
+            player = self.get_player(guild.id)
             modes = [LoopMode.OFF, LoopMode.TRACK, LoopMode.QUEUE]
             idx = (modes.index(player.loop_mode) + 1) % len(modes)
             player.loop_mode = modes[idx]
@@ -981,13 +1032,14 @@ class MusicBot(commands.Bot):
                     pass
             return
         elif result.intent == NLUIntent.SHUFFLE:
-            player = self.get_player(message.guild.id)
+            player = self.get_player(guild.id)
             player.undo_push("shuffle")
             player.cancel_prefetch()
             await player.shuffle()
-            vc = message.guild.voice_client
-            if vc and vc.channel and hasattr(self, "db") and hasattr(self.db, "save_queue"):
-                self.track_task(self.db.save_queue(message.guild.id, vc.channel.id, player.queue))
+            vc = _get_voice_client(guild)
+            vc_ch = _get_voice_channel(vc)
+            if vc and vc_ch and hasattr(self, "db") and hasattr(self.db, "save_queue"):
+                self.track_task(self.db.save_queue(guild.id, vc_ch.id, player.queue))
             if cfg and cfg.clean_mode:
                 await _update_clean_board_if_needed()
             else:
@@ -1007,11 +1059,11 @@ class MusicBot(commands.Bot):
         if not query:
             return
 
-        music_cog = self.cogs.get("Music")
+        music_cog = _get_music_cog(self)
         if not music_cog:
             return
 
-        if not message.author.voice or not message.author.voice.channel:
+        if not author_voice or not author_voice.channel:
             try:
                 await message.channel.send(
                     f"❌ {t('error.not_in_voice', locale)}", delete_after=8
@@ -1020,18 +1072,20 @@ class MusicBot(commands.Bot):
                 pass
             return
 
-        vc = message.guild.voice_client
-        if vc and vc.is_connected() and vc.channel and message.author.voice.channel != vc.channel:
+        author_vc_ch = author_voice.channel
+        vc = _get_voice_client(guild)
+        vc_ch = _get_voice_channel(vc)
+        if vc and vc.is_connected() and vc_ch and author_vc_ch != vc_ch:
             try:
                 await message.channel.send(
-                    f"❌ {t('error.wrong_channel', locale, channel=vc.channel.name)}",
+                    f"❌ {t('error.wrong_channel', locale, channel=vc_ch.name)}",
                     delete_after=8,
                 )
             except Exception:
                 pass
             return
 
-        player = self.get_player(message.guild.id)
+        player = self.get_player(guild.id)
         if player.per_user_limit > 0 and player.user_track_count(message.author.id) >= player.per_user_limit:
             try:
                 await message.channel.send(
@@ -1044,8 +1098,8 @@ class MusicBot(commands.Bot):
 
         if not vc or not vc.is_connected():
             try:
-                vc = await message.author.voice.channel.connect(timeout=10.0)
-                player.last_channel_id = message.author.voice.channel.id
+                vc = cast(discord.VoiceClient, await author_vc_ch.connect(timeout=10.0))
+                player.last_channel_id = author_vc_ch.id
                 player.text_channel    = message.channel
             except Exception as exc:
                 logger.warning("RC join failed: %s", exc)
@@ -1083,8 +1137,9 @@ class MusicBot(commands.Bot):
         if player.queue_mode == "fair":
             await player.reorder_fair_share()
 
+        active_vc_ch = _get_voice_channel(vc) or author_vc_ch
         self.track_task(
-            self.db.save_queue(message.guild.id, vc.channel.id, player.queue)
+            self.db.save_queue(guild.id, active_vc_ch.id, player.queue)
         )
 
         if cfg and cfg.clean_mode:
@@ -1102,7 +1157,7 @@ class MusicBot(commands.Bot):
                 pass
 
         if not vc.is_playing() and not vc.is_paused():
-            await music_cog._play_next(message.guild.id)
+            await music_cog._play_next(guild.id)
             if cfg and cfg.clean_mode:
                 await _update_clean_board_if_needed()
 
@@ -1121,7 +1176,7 @@ class MusicBot(commands.Bot):
                 stale_guilds.append(guild_id)
                 continue
 
-            vc = guild.voice_client
+            vc = _get_voice_client(guild)
 
             if (
                 not player.now_playing
@@ -1196,11 +1251,12 @@ class MusicBot(commands.Bot):
             if not q:
                 continue
             guild = self.get_guild(guild_id)
-            vc    = guild.voice_client if guild else None
-            if not vc:
+            vc    = _get_voice_client(guild)
+            vc_ch = _get_voice_channel(vc)
+            if not vc or not vc_ch:
                 continue
             try:
-                await self.db.save_queue(guild_id, vc.channel.id, q)
+                await self.db.save_queue(guild_id, vc_ch.id, q)
                 player._queue_dirty = False
             except Exception as exc:
                 logger.debug("Periodic queue save error guild %d: %s", guild_id, exc)
@@ -1213,7 +1269,7 @@ class MusicBot(commands.Bot):
     async def _np_refresh(self) -> None:
         """Refresh now-playing embed progress bar every 7 seconds."""
         self._np_tick_count = getattr(self, "_np_tick_count", 0) + 1
-        do_longform_cp = (self._np_tick_count % 2 == 0)  # ~14-15s cadence for Feature 6.3
+        do_longform_cp = self._np_tick_count % 2 == 0  # ~14-15s cadence for Feature 6.3
         for guild_id, player in list(self._players.items()):
             # Gen 6.0 Feature 6.3: 15-second checkpointing for tracks > 15 min (900s)
             if (
@@ -1230,8 +1286,8 @@ class MusicBot(commands.Bot):
                         player.now_playing.requested_by_id,
                         player.now_playing.url,
                         player.now_playing.title,
-                        int(player.elapsed_seconds),
-                        int(player.now_playing.duration),
+                        player.elapsed_seconds,
+                        player.now_playing.duration,
                     )
                 )
             if not player.now_playing or not player.now_playing_msg:
@@ -1248,7 +1304,8 @@ class MusicBot(commands.Bot):
                     )
                     player._cached_base_color = base_color
 
-                guild_vc = self.get_guild(guild_id).voice_client if self.get_guild(guild_id) else None
+                guild = self.get_guild(guild_id)
+                guild_vc = _get_voice_client(guild)
                 is_paused = bool(guild_vc and guild_vc.is_paused())
 
                 if is_paused:
@@ -1304,8 +1361,7 @@ class MusicBot(commands.Bot):
 
         try:
             from utils.color_thief import color_cache_stats
-            from core.lru_cache import combined_stats as _lru_stats
-            lru = await _lru_stats()
+            lru = await combined_stats()
             color = color_cache_stats()
             cfg   = self.db.config_cache_stats()
             logger.debug(
@@ -1386,7 +1442,7 @@ class MusicBot(commands.Bot):
         if not due_tasks:
             return
 
-        music_cog = self.cogs.get("Music")
+        music_cog = _get_music_cog(self)
         for task_row in due_tasks:
             task_id = int(task_row["id"])
             guild_id = int(task_row["guild_id"])
@@ -1404,12 +1460,13 @@ class MusicBot(commands.Bot):
                 if not isinstance(voice_ch, (discord.VoiceChannel, discord.StageChannel)):
                     continue
 
-                vc = guild.voice_client
+                vc = _get_voice_client(guild)
+                vc_ch = _get_voice_channel(vc)
                 player = self.get_player(guild_id)
                 if not vc or not vc.is_connected():
                     vc = await voice_ch.connect(timeout=10.0)
                     player.last_channel_id = voice_ch.id
-                elif vc.channel and vc.channel.id != voice_ch.id:
+                elif vc_ch and vc_ch.id != voice_ch.id:
                     try:
                         await vc.move_to(voice_ch)
                         player.last_channel_id = voice_ch.id
@@ -1493,13 +1550,14 @@ class MusicBot(commands.Bot):
             if not player.now_playing:
                 continue
             guild = self.get_guild(guild_id)
-            vc    = guild.voice_client if guild else None
-            if not vc:
+            vc    = _get_voice_client(guild)
+            vc_ch = _get_voice_channel(vc)
+            if not vc or not vc_ch:
                 continue
             try:
                 await self.db.save_session_state(
                     guild_id        = guild_id,
-                    channel_id      = vc.channel.id,
+                    channel_id      = vc_ch.id,
                     text_channel_id = player.text_channel.id if player.text_channel else 0,
                     now_playing     = player.now_playing,
                     elapsed_secs    = player.elapsed_seconds,
@@ -1520,7 +1578,9 @@ class MusicBot(commands.Bot):
         """Check bot process RSS and evict caches if pressure thresholds exceeded (F32)."""
         try:
             self.gateway_monitor.record_latency(self.latency)
-            self._background_tasks = {t for t in self._background_tasks if not t.done()}
+            self._background_tasks = {
+                task_item for task_item in self._background_tasks if not task_item.done()
+            }
             result = await check_memory_pressure()
             if result["level"] >= 2:
                 logger.warning(
@@ -1560,7 +1620,6 @@ class MusicBot(commands.Bot):
                     "queued":  sum(len(p) for p in self._players.values()),
                 }
                 try:
-                    from core.lru_cache import combined_stats
                     lru = await combined_stats()
                     extra["lru_entries"] = sum(s.get("size", 0) for s in lru.values())
                 except Exception:

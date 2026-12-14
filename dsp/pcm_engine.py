@@ -18,7 +18,7 @@ import asyncio
 import logging
 import math
 import subprocess
-from typing import Callable, Optional
+from typing import Any, Callable, Optional
 
 import discord
 
@@ -55,8 +55,8 @@ class PsychoacousticPCMTransformer(discord.AudioSource):
         original: discord.AudioSource,
         dsp_state: DSPState,
         is_dj_speaking: Optional[Callable[[], bool]] = None,
-        soundboard: Optional[object] = None,
-        broadcaster: Optional[object] = None,
+        soundboard: Optional[Any] = None,
+        broadcaster: Optional[Any] = None,
         on_pcm_frame: Optional[Callable[[bytes], None]] = None,
     ) -> None:
         if not isinstance(original, discord.AudioSource):
@@ -91,7 +91,7 @@ class PsychoacousticPCMTransformer(discord.AudioSource):
     @volume.setter
     def volume(self, value: float) -> None:
         if hasattr(self.original, "volume"):
-            self.original.volume = value
+            setattr(self.original, "volume", value)
 
     @property
     def current_duck_gain(self) -> float:
@@ -112,7 +112,7 @@ class PsychoacousticPCMTransformer(discord.AudioSource):
         dsp = self.dsp
 
         # ── 1.2 Smart Voice Ducking (exponential attack/release envelope) ────
-        speaking = bool(dsp.voice_ducking and self._is_dj_speaking())
+        speaking = dsp.voice_ducking and self._is_dj_speaking()
         if dsp.voice_ducking or self._duck_gain < 0.995:
             self._duck_gain = step_ducking_envelope(
                 self._duck_gain,
@@ -209,8 +209,8 @@ class PsychoacousticPCMTransformer(discord.AudioSource):
                         samples[i] = 32767 if l_out > 32767 else (-32768 if l_out < -32768 else l_out)
                         samples[i + 1] = 32767 if r_out > 32767 else (-32768 if r_out < -32768 else r_out)
                 else:
-                    for i in range(len(samples)):
-                        v = int(samples[i] * g)
+                    for i, sample in enumerate(samples):
+                        v = int(sample * g)
                         samples[i] = 32767 if v > 32767 else (-32768 if v < -32768 else v)
 
                 ret = samples.tobytes() + (ret[usable:] if usable < len(ret) else b"")
@@ -255,12 +255,12 @@ class PCMChunkAnalyzer:
             "-hide_banner",
             "-loglevel", "error",
             "-nostdin",
-            "-ss", str(max(0, int(start_offset))),
-            "-t", str(max(4, int(duration_sec))),
+            "-ss", str(max(0, start_offset)),
+            "-t", str(max(4, duration_sec)),
             "-i", stream_url,
             "-vn",
             "-ac", "1",
-            "-ar", str(int(sample_rate)),
+            "-ar", str(sample_rate),
             "-f", "s16le",
             "pipe:1",
         ]

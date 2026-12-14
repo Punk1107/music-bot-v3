@@ -26,7 +26,7 @@ import heapq
 import math
 import random
 from collections import Counter
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 # ── 9.8 Shannon Entropy & Gini-Simpson Queue Diversity Index ─────────────────
 
@@ -350,7 +350,7 @@ def zipf_cache_partition(
 # ── 9.33 A* Heuristic Graph Search for Harmonic Playlist Bridging ────────────
 
 def astar_harmonic_bridge(
-    catalog: Dict[str, Tuple[float, int, float]],  # id -> (bpm, camelot_1_12, energy_0_1)
+    catalog: Mapping[str, Tuple[float, int, float]],  # id -> (bpm, camelot_1_12, energy_0_1)
     start_id: str,
     goal_id: str,
     max_step_cost: float = 0.65,
