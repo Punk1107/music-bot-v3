@@ -186,6 +186,11 @@ class MusicBot(commands.Bot):
         # ── Gen 6.0 Feature 1.2: Smart Voice Ducking Coordinator ─────────────
         self.voice_ducker: VoiceDucker = VoiceDucker(self)
 
+        # ── Gen 6.0 Domain 6: Local Media Storage, Recorder & Archival Hub ───
+        from storage import StorageHub
+        self.storage: StorageHub = StorageHub(self)
+        self._np_tick_count: int = 0
+
         # ── Background task tracker ───────────────────────────────────────────
         self._background_tasks: set[asyncio.Task] = set()
 
@@ -1195,7 +1200,28 @@ class MusicBot(commands.Bot):
     @tasks.loop(seconds=7)
     async def _np_refresh(self) -> None:
         """Refresh now-playing embed progress bar every 7 seconds."""
+        self._np_tick_count = getattr(self, "_np_tick_count", 0) + 1
+        do_longform_cp = (self._np_tick_count % 2 == 0)  # ~14-15s cadence for Feature 6.3
         for guild_id, player in list(self._players.items()):
+            # Gen 6.0 Feature 6.3: 15-second checkpointing for tracks > 15 min (900s)
+            if (
+                do_longform_cp
+                and player.now_playing
+                and (player.now_playing.duration or 0) > 900
+                and player.elapsed_seconds > 10
+                and player.now_playing.requested_by_id
+                and hasattr(self.db, "save_longform_checkpoint")
+            ):
+                self.track_task(
+                    self.db.save_longform_checkpoint(
+                        guild_id,
+                        player.now_playing.requested_by_id,
+                        player.now_playing.url,
+                        player.now_playing.title,
+                        int(player.elapsed_seconds),
+                        int(player.now_playing.duration),
+                    )
+                )
             if not player.now_playing or not player.now_playing_msg:
                 continue
             try:

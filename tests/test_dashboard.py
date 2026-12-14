@@ -1268,3 +1268,38 @@ class TestGen6Domain5DashboardV3:
                 assert sw_msg["type"] == "guild_state"
                 assert sw_msg["data"]["guild_id"] == "222"
                 assert len(sw_msg["guilds"]) == 2
+
+
+    @pytest.mark.asyncio
+    async def test_storage_chunked_upload_and_library(self, mock_bot, tmp_path, monkeypatch):
+        """Gen 6.0 Feature 6.2: POST /api/v1/storage/upload & GET /api/v1/storage/library."""
+        monkeypatch.setattr(config, "API_SECRET", "")
+        from storage import StorageHub
+
+        mock_bot.storage = StorageHub(mock_bot, data_dir=tmp_path)
+        svc = DashboardService(mock_bot)
+        ws_mgr = DashboardWebSocketManager(svc)
+        router = DashboardRouter(svc, ws_mgr)
+
+        app = web.Application()
+        router.register_routes(app)
+
+        async with TestClient(TestServer(app)) as client:
+            cue_bytes = (
+                b'PERFORMER "Studio"\nTITLE "Album"\nFILE "a.flac" WAVE\n'
+                b'  TRACK 01 AUDIO\n    TITLE "One"\n    INDEX 01 00:00:00\n'
+            )
+            up_resp = await client.post(
+                "/api/v1/storage/upload?filename=album.cue",
+                data=cue_bytes,
+            )
+            assert up_resp.status == 200
+            up_json = await up_resp.json()
+            assert up_json["success"] is True
+            assert up_json["metadata"]["cue_tracks"] == 1
+
+            lib_resp = await client.get("/api/v1/storage/library")
+            assert lib_resp.status == 200
+            lib_json = await lib_resp.json()
+            assert lib_json["total"] == 1
+            assert lib_json["items"][0]["filename"] == "album.cue"

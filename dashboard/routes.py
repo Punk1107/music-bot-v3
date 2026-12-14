@@ -387,6 +387,61 @@ class DashboardRouter:
         res = await self.service.save_automation(gid, body)
         return web.json_response(res)
 
+    # ── Gen 6.0 Feature 6.2: Chunked Local Media Upload & Library ────────────
+
+    def _get_storage_hub(self):
+        from storage import StorageHub
+        hub = getattr(self.service.bot, "storage", None)
+        if isinstance(hub, StorageHub):
+            return hub
+        hub = StorageHub(self.service.bot)
+        self.service.bot.storage = hub
+        return hub
+
+    async def api_storage_upload(self, request: web.Request) -> web.Response:
+        """Feature 6.2: Chunked HTTP streaming upload into data/library/ (FLAC/ALAC/WAV/MP3/CUE)."""
+        self._require_auth(request)
+        hub = self._get_storage_hub()
+        filename = request.headers.get("X-Filename") or request.rel_url.query.get("filename") or ""
+        buf = bytearray()
+        max_bytes = 250 * 1024 * 1024  # 250 MiB safety cap
+
+        ctype = (request.content_type or "").lower()
+        if ctype.startswith("multipart/"):
+            reader = await request.multipart()
+            field = await reader.next()
+            while field is not None:
+                if field.filename:
+                    filename = field.filename
+                    while True:
+                        chunk = await field.read_chunk(65536)
+                        if not chunk:
+                            break
+                        buf.extend(chunk)
+                        if len(buf) > max_bytes:
+                            return web.json_response({"success": False, "error": "file_too_large"}, status=413)
+                    break
+                field = await reader.next()
+        else:
+            async for chunk in request.content.iter_chunked(65536):
+                buf.extend(chunk)
+                if len(buf) > max_bytes:
+                    return web.json_response({"success": False, "error": "file_too_large"}, status=413)
+
+        if not filename or not buf:
+            return web.json_response({"success": False, "error": "missing_filename_or_data"}, status=400)
+
+        res = hub.library.save_uploaded_bytes(filename, bytes(buf))
+        status = 200 if res.get("success") else 400
+        return web.json_response(res, status=status)
+
+    async def api_storage_library(self, request: web.Request) -> web.Response:
+        """Feature 6.2: List lossless media files stored in data/library/."""
+        self._require_auth(request)
+        hub = self._get_storage_hub()
+        items = hub.library.list_items()
+        return web.json_response({"success": True, "items": items, "total": len(items)})
+
     # ── Router Registration ───────────────────────────────────────────────────
 
     def register_routes(self, app: web.Application) -> None:
@@ -438,3 +493,7 @@ class DashboardRouter:
         app.router.add_delete("/api/v1/guild/{id}/queue/{index}", self.api_queue_remove)
         app.router.add_post("/api/v1/guild/{id}/queue/clear", self.api_queue_clear)
         app.router.add_post("/api/v1/guild/{id}/queue/shuffle", self.api_queue_shuffle)
+
+        # Gen 6.0 Feature 6.2: High-Fidelity Local Media Storage & Chunked Uploader
+        app.router.add_post("/api/v1/storage/upload", self.api_storage_upload)
+        app.router.add_get("/api/v1/storage/library", self.api_storage_library)

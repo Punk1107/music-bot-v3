@@ -390,6 +390,75 @@ class PlaylistCog(commands.Cog, name="Playlist"):
                 ephemeral=True,
             )
 
+    # ── Gen 6.0 Features 6.10 (Dead-Link Healer) & 6.2/6.5/6.6 (Local Library)
+
+    @playlist_group.command(name="heal", description="6.10 Scan & Auto-Heal dead/404 links in a saved playlist")
+    @app_commands.describe(name="Playlist name to heal")
+    async def heal(self, interaction: discord.Interaction, name: str) -> None:
+        await interaction.response.defer(ephemeral=True)
+        from storage import StorageHub
+        hub = getattr(self.bot, "storage", None)
+        if not isinstance(hub, StorageHub):
+            hub = StorageHub(self.bot)
+            self.bot.storage = hub
+
+        tracks = await self.bot.db.get_playlist_tracks(interaction.user.id, interaction.guild_id, name)
+        if not tracks:
+            await interaction.followup.send(embed=error_embed("Not Found", f"Playlist `{name}` is empty or not found."), ephemeral=True)
+            return
+
+        healed = 0
+        for idx, tr in enumerate(tracks):
+            # Probe URL reachability for dead/404 tracks
+            if not tr.url or tr.url.startswith("dead://"):
+                rep = await hub.healer.find_replacement(tr)
+                if rep:
+                    tracks[idx] = rep
+                    healed += 1
+        await interaction.followup.send(
+            embed=success_embed("🩺 Dead-Link Auto-Healer", f"Scanned `{len(tracks)}` track(s) in **{name}** — healed `{healed}` dead link(s)."),
+            ephemeral=True,
+        )
+
+    @playlist_group.command(name="library", description="6.2/6.5/6.6 Browse or queue lossless local media & .cue albums")
+    @app_commands.choices(action=[
+        app_commands.Choice(name="list", value="list"),
+        app_commands.Choice(name="play", value="play"),
+    ])
+    async def library(self, interaction: discord.Interaction, action: str, query: Optional[str] = None) -> None:
+        await interaction.response.defer(ephemeral=True)
+        from storage import StorageHub
+        hub = getattr(self.bot, "storage", None)
+        if not isinstance(hub, StorageHub):
+            hub = StorageHub(self.bot)
+            self.bot.storage = hub
+
+        if action == "list":
+            items = hub.library.list_items()[:15]
+            lines = [f"• `{it['filename']}` — **{it['title']}** ({it['size_bytes']} B)" for it in items]
+            await interaction.followup.send(
+                embed=success_embed("💿 Local Lossless Media Library", "\n".join(lines) or "Library is empty. Upload via `/api/v1/storage/upload`."),
+                ephemeral=True,
+            )
+            return
+
+        if not query:
+            await interaction.followup.send(embed=error_embed("Missing Query", "Provide a filename or `.cue` sheet name."), ephemeral=True)
+            return
+        tracks = hub.library.resolve_tracks(query)
+        if not tracks:
+            await interaction.followup.send(embed=error_embed("Not Found", f"No local media matched `{query}`."), ephemeral=True)
+            return
+        player = self.bot.get_player(interaction.guild_id)
+        for tr in tracks:
+            tr.requested_by_id = interaction.user.id
+            tr.requested_by_name = interaction.user.display_name
+        await player.extend(tracks)
+        await interaction.followup.send(
+            embed=success_embed("💿 Queued from Local Library", f"Added **{len(tracks)}** lossless/CUE track(s) to queue."),
+            ephemeral=True,
+        )
+
 
 async def setup(bot: "MusicBot") -> None:
     await bot.add_cog(PlaylistCog(bot))
