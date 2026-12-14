@@ -57,6 +57,7 @@ class PsychoacousticPCMTransformer(discord.AudioSource):
         is_dj_speaking: Optional[Callable[[], bool]] = None,
         soundboard: Optional[object] = None,
         broadcaster: Optional[object] = None,
+        on_pcm_frame: Optional[Callable[[bytes], None]] = None,
     ) -> None:
         if not isinstance(original, discord.AudioSource):
             raise TypeError(f"expected AudioSource not {original.__class__.__name__}")
@@ -68,6 +69,7 @@ class PsychoacousticPCMTransformer(discord.AudioSource):
         self._is_dj_speaking = is_dj_speaking or (lambda: False)
         self._soundboard = soundboard
         self._broadcaster = broadcaster
+        self._on_pcm_frame = on_pcm_frame
 
         # Live voice ducking gain (1.2)
         self._duck_gain: float = 1.0
@@ -201,6 +203,13 @@ class PsychoacousticPCMTransformer(discord.AudioSource):
         # ── Gen 6.0 Feature 3.5: Live Radio DJ HTTP Broadcast PCM tap ────────
         if self._broadcaster is not None and getattr(self._broadcaster, "active", False):
             self._broadcaster.push_pcm(ret)
+
+        # ── Gen 6.0 Features 4.1 & 4.7: Multi-Zone fanout & Egress metering ──
+        if self._on_pcm_frame is not None:
+            try:
+                self._on_pcm_frame(ret)
+            except Exception:
+                pass
 
         return ret
 

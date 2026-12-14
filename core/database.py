@@ -3902,3 +3902,178 @@ class DatabaseManager:
                 "badges": badges,
             })
         return out
+
+    # ── Gen 6.0 Features 4.3, 4.4, 4.8: Bitwise RBAC & Merkle Audit Log ──────
+
+    async def save_role_rbac(self, guild_id: int, role_id: int, allow_mask: int, deny_mask: int) -> None:
+        """Persist 64-bit bitwise RBAC allow/deny masks for a Discord role."""
+        if self.is_mysql_active:
+            async def _op(conn: aiomysql.Connection, cur: aiomysql.DictCursor) -> None:
+                await cur.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS role_permissions (
+                        guild_id BIGINT NOT NULL,
+                        role_id BIGINT NOT NULL,
+                        allow_mask BIGINT UNSIGNED NOT NULL DEFAULT 0,
+                        deny_mask BIGINT UNSIGNED NOT NULL DEFAULT 0,
+                        PRIMARY KEY (guild_id, role_id)
+                    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+                    """
+                )
+                await cur.execute(
+                    """
+                    INSERT INTO role_permissions (guild_id, role_id, allow_mask, deny_mask)
+                    VALUES (%s, %s, %s, %s)
+                    ON DUPLICATE KEY UPDATE allow_mask=VALUES(allow_mask), deny_mask=VALUES(deny_mask)
+                    """,
+                    (guild_id, role_id, int(allow_mask), int(deny_mask)),
+                )
+            await self._run_mysql(_op, guild_id=guild_id)
+            return
+
+        async with self._sqlite_connect() as conn:
+            await conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS role_permissions (
+                    guild_id INTEGER NOT NULL,
+                    role_id INTEGER NOT NULL,
+                    allow_mask INTEGER NOT NULL DEFAULT 0,
+                    deny_mask INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY (guild_id, role_id)
+                )
+                """
+            )
+            await conn.execute(
+                """
+                INSERT INTO role_permissions (guild_id, role_id, allow_mask, deny_mask)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(guild_id, role_id) DO UPDATE SET allow_mask=excluded.allow_mask, deny_mask=excluded.deny_mask
+                """,
+                (guild_id, role_id, int(allow_mask), int(deny_mask)),
+            )
+            await conn.commit()
+
+    async def get_guild_rbac(self, guild_id: int) -> dict[int, tuple[int, int]]:
+        """Load all role (allow_mask, deny_mask) pairs for a guild."""
+        if self.is_mysql_active:
+            async def _op(conn: aiomysql.Connection, cur: aiomysql.DictCursor) -> dict[int, tuple[int, int]]:
+                try:
+                    await cur.execute(
+                        "SELECT role_id, allow_mask, deny_mask FROM role_permissions WHERE guild_id = %s",
+                        (guild_id,),
+                    )
+                    return {int(r["role_id"]): (int(r["allow_mask"]), int(r["deny_mask"])) for r in await cur.fetchall()}
+                except Exception:
+                    return {}
+            return await self._run_mysql(_op, guild_id=guild_id, readonly=True) or {}
+
+        async with self._sqlite_connect() as conn:
+            conn.row_factory = aiosqlite.Row
+            try:
+                cur = await conn.execute(
+                    "SELECT role_id, allow_mask, deny_mask FROM role_permissions WHERE guild_id = ?",
+                    (guild_id,),
+                )
+                return {int(r["role_id"]): (int(r["allow_mask"]), int(r["deny_mask"])) for r in await cur.fetchall()}
+            except Exception:
+                return {}
+
+    async def append_audit_log(self, guild_id: int, record: Any) -> None:
+        """Append an immutable Merkle-chained AuditRecord to `audit_logs`."""
+        if self.is_mysql_active:
+            async def _op(conn: aiomysql.Connection, cur: aiomysql.DictCursor) -> None:
+                await cur.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS audit_logs (
+                        id BIGINT AUTO_INCREMENT PRIMARY KEY,
+                        guild_id BIGINT NOT NULL,
+                        seq INT NOT NULL,
+                        timestamp VARCHAR(64) NOT NULL,
+                        actor_id BIGINT NOT NULL,
+                        action VARCHAR(64) NOT NULL,
+                        entity VARCHAR(128) NOT NULL,
+                        payload_json TEXT NOT NULL,
+                        prev_hash CHAR(64) NOT NULL,
+                        record_hash CHAR(64) NOT NULL,
+                        INDEX idx_audit_guild (guild_id, id)
+                    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+                    """
+                )
+                await cur.execute(
+                    """
+                    INSERT INTO audit_logs (guild_id, seq, timestamp, actor_id, action, entity, payload_json, prev_hash, record_hash)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    """,
+                    (
+                        guild_id, record.seq, record.timestamp, record.actor_id,
+                        record.action, record.entity, record.payload_json,
+                        record.prev_hash, record.record_hash,
+                    ),
+                )
+            await self._run_mysql(_op, guild_id=guild_id)
+            return
+
+        async with self._sqlite_connect() as conn:
+            await conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS audit_logs (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    guild_id INTEGER NOT NULL,
+                    seq INTEGER NOT NULL,
+                    timestamp TEXT NOT NULL,
+                    actor_id INTEGER NOT NULL,
+                    action TEXT NOT NULL,
+                    entity TEXT NOT NULL,
+                    payload_json TEXT NOT NULL,
+                    prev_hash TEXT NOT NULL,
+                    record_hash TEXT NOT NULL
+                )
+                """
+            )
+            await conn.execute(
+                """
+                INSERT INTO audit_logs (guild_id, seq, timestamp, actor_id, action, entity, payload_json, prev_hash, record_hash)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    guild_id, record.seq, record.timestamp, record.actor_id,
+                    record.action, record.entity, record.payload_json,
+                    record.prev_hash, record.record_hash,
+                ),
+            )
+            await conn.commit()
+
+    async def get_audit_logs(self, guild_id: int, limit: int = 20) -> list[dict]:
+        """Fetch recent immutable Merkle audit records for a guild (ordered oldest->newest for chain verification)."""
+        if self.is_mysql_active:
+            async def _op(conn: aiomysql.Connection, cur: aiomysql.DictCursor) -> list[dict]:
+                try:
+                    await cur.execute(
+                        """
+                        SELECT seq, timestamp, actor_id, action, entity, payload_json, prev_hash, record_hash
+                        FROM audit_logs WHERE guild_id = %s ORDER BY id DESC LIMIT %s
+                        """,
+                        (guild_id, int(limit)),
+                    )
+                    rows = list(await cur.fetchall())
+                    rows.reverse()
+                    return rows
+                except Exception:
+                    return []
+            return await self._run_mysql(_op, guild_id=guild_id, readonly=True) or []
+
+        async with self._sqlite_connect() as conn:
+            conn.row_factory = aiosqlite.Row
+            try:
+                cur = await conn.execute(
+                    """
+                    SELECT seq, timestamp, actor_id, action, entity, payload_json, prev_hash, record_hash
+                    FROM audit_logs WHERE guild_id = ? ORDER BY id DESC LIMIT ?
+                    """,
+                    (guild_id, int(limit)),
+                )
+                rows = [dict(r) for r in await cur.fetchall()]
+                rows.reverse()
+                return rows
+            except Exception:
+                return []

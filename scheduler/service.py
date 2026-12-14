@@ -92,6 +92,20 @@ class MusicSchedulerService:
         Returns list of executed task IDs.
         """
         now_utc = now_utc or datetime.now(timezone.utc)
+        # Gen 6.0 Feature 4.2: Enforce active Curfew / Quiet Hours volume caps across guilds
+        from governance import GovernanceHub
+        gov = getattr(self.bot, "governance", None)
+        if isinstance(gov, GovernanceHub):
+            for gid, gst in list(gov._guilds.items()):
+                if gst.curfew.is_active_at(now_utc):
+                    player = self.bot.get_player(gid) if hasattr(self.bot, "get_player") else None
+                    if player is not None and player.volume > gst.curfew.max_volume:
+                        player.volume = gst.curfew.max_volume
+                        guild = self.bot.get_guild(gid) if hasattr(self.bot, "get_guild") else None
+                        vc = guild.voice_client if guild else None
+                        if vc and vc.source and hasattr(vc.source, "volume"):
+                            vc.source.volume = player.volume
+
         claimed = await self.bot.db.claim_due_scheduled_tasks(now_utc=now_utc)
         if not claimed:
             return []

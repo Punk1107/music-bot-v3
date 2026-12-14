@@ -66,6 +66,7 @@ from loop_ab.service     import LoopABService        # Feature 2.7: Loop A-B Seg
 from dsp.voice_ducker    import VoiceDucker          # Gen 6.0 Feature 1.2: Smart Voice Ducking
 from intelligence        import IntelligenceHub      # Gen 6.0 Domain 2: Algorithmic Music Intelligence
 from party               import PartyHub             # Gen 6.0 Domain 3: Gamification & Party Modes
+from governance          import GovernanceHub        # Gen 6.0 Domain 4: Governance, Multi-Zone & RBAC
 
 
 setup_logging()
@@ -144,6 +145,7 @@ class MusicBot(commands.Bot):
         self.ffmpeg_pool:    FFmpegWarmPool      = FFmpegWarmPool()  # Tier-S+ F13
         self.intelligence:   IntelligenceHub     = IntelligenceHub(self)  # Gen 6.0 Domain 2
         self.party:          PartyHub            = PartyHub(self)         # Gen 6.0 Domain 3
+        self.governance:     GovernanceHub       = GovernanceHub(self)    # Gen 6.0 Domain 4
         self.autoplay:       AutoplayService     = AutoplayService(self.youtube, intelligence_hub=self.intelligence)  # Feature 1.4 + Gen 6.0 ML
         self.autoplay_service: AutoplayService   = self.autoplay
         self.seek:           SeekService         = SeekService(self)              # Features 2.1-2.4
@@ -646,6 +648,26 @@ class MusicBot(commands.Bot):
                 await self.voice_ducker.on_voice_state_update(member, before, after)
             except Exception as duck_exc:
                 logger.debug("voice_ducker update error: %s", duck_exc)
+
+        # Gen 6.0 Feature 4.5: Auto-Dynamic Voice Channel Migration (Smart Follow-Me)
+        gov = getattr(self, "governance", None)
+        if gov is not None and vc and vc.channel:
+            try:
+                fm = gov.get_guild(guild.id).follow_me
+                if fm.enabled:
+                    ch_map = {
+                        ch.id: [m.id for m in ch.members if not m.bot]
+                        for ch in guild.voice_channels
+                    }
+                    dest_id = fm.evaluate_migration(vc.channel.id, ch_map)
+                    if dest_id is not None:
+                        dest_ch = guild.get_channel(dest_id)
+                        if dest_ch and hasattr(vc, "move_to"):
+                            await vc.move_to(dest_ch)
+                            player.last_channel_id = dest_ch.id
+                            logger.info("Smart Follow-Me: migrated guild %d to %s", guild.id, dest_ch.name)
+            except Exception as fm_exc:
+                logger.debug("Smart Follow-Me check skipped: %s", fm_exc)
 
         non_bot_members = [m for m in vc.channel.members if not m.bot]
         human_count = len(non_bot_members)
