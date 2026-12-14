@@ -598,27 +598,8 @@ class MusicCog(commands.Cog, name="Music"):
                 self.bot.track_task(self.bot.update_clean_board(guild_id))
             return None
 
-        # ── Build FFmpeg options ───────────────────────────────────────────────
-        from equalizer.presets import build_equalizer_filter
-        from pan.filter import build_pan_filter, build_stereo_enhance_filter
-        from vocal.filter import build_vocal_filter
-        from spatial.filter import build_spatial_filter
-        from remaster.filter import build_remaster_filter
-        from loudnorm.filter import build_loudnorm_filter
-
-        eq_filter = build_equalizer_filter(getattr(player, "equalizer_bands", None))
-        pan_filter = build_pan_filter(getattr(player, "pan_balance", 0.0))
-        stereo_filter = build_stereo_enhance_filter(getattr(player, "stereo_width", 1.0))
-        vocal_filter = build_vocal_filter(getattr(player, "vocal_mode", None), getattr(player, "vocal_suppression", 100))
-        spatial_filter = build_spatial_filter(getattr(player, "spatial_preset", None))
-        remaster_filter = build_remaster_filter(getattr(player, "remaster", False), getattr(player, "clarity_level", 2))
-        loudnorm_flag = getattr(player, "loudnorm", False)
-        loudnorm_filter = (
-            build_loudnorm_filter(profile=getattr(player, "loudnorm_profile", "broadcast"))
-            if loudnorm_flag else None
-        )
-        gapless_flag = getattr(player, "gapless", False)
-
+        # ── Build FFmpeg options (Gen 5.0 + Gen 6.0 Domain 1 DSP) ──────────────
+        from core.audio import build_player_ffmpeg_options
         cfg_server = await self.bot.db.get_server_config(guild_id)
 
         # Feature 11: Resume offset — if track has a stored position, seek to it
@@ -626,27 +607,13 @@ class MusicCog(commands.Cog, name="Music"):
         if resume_offset:
             next_track._resume_offset = 0  # clear after use
 
-        ffmpeg_opts = self.bot.audio_processor.build_ffmpeg_options(
-            effects         = player.effects,
-            volume          = 1.0,                          # Unity gain; live volume handled by PCMVolumeTransformer
-            quality         = cfg_server.audio_quality,
-            seek_seconds    = resume_offset,                # seek to saved position
-            speed           = player.playback_speed,        # F21
-            pitch_semitones = player.pitch_semitones,       # F22
-            crossfade_secs  = player.crossfade_seconds,     # F23
-            silence_trim    = player.silence_trim,          # F24
-            replay_gain     = player.replay_gain,           # F25
-            equalizer_filter= eq_filter,
-            loudnorm        = loudnorm_flag,
-            pan_filter      = pan_filter,
-            stereo_filter   = stereo_filter,
-            track_duration  = next_track.duration,
-            vocal_filter    = vocal_filter,
-            spatial_filter  = spatial_filter,
-            remaster_filter = remaster_filter,
-            loudnorm_filter = loudnorm_filter,
-            gapless         = gapless_flag,
-            http_headers    = getattr(next_track, "http_headers", None),
+        ffmpeg_opts = build_player_ffmpeg_options(
+            self.bot.audio_processor,
+            player,
+            cfg_server.audio_quality,
+            next_track,
+            seek_seconds=resume_offset,
+            crossfade_secs=player.crossfade_seconds,
         )
 
         # ── Start playback ────────────────────────────────────────────────────
@@ -694,8 +661,26 @@ class MusicCog(commands.Cog, name="Music"):
             # Feature 13: acquire pre-warmed source from pool
             raw_source = self.bot.ffmpeg_pool.acquire(stream_url, ffmpeg_opts)
             # Wrap in PCMVolumeTransformer for real-time live volume control without restarting FFmpeg
-            source = discord.PCMVolumeTransformer(raw_source, volume=player.volume)
+            source: discord.AudioSource = discord.PCMVolumeTransformer(raw_source, volume=player.volume)
+            # Gen 6.0 Domain 1: Wrap with PsychoacousticPCMTransformer (voice ducking, phase guard, RMS metering)
+            if (
+                isinstance(source, discord.AudioSource)
+                and getattr(player, "dsp", None) is not None
+                and player.dsp.needs_realtime_pcm()
+            ):
+                from dsp.pcm_engine import PsychoacousticPCMTransformer
+                ducker = getattr(self.bot, "voice_ducker", None)
+                if ducker and player.dsp.voice_ducking:
+                    ducker.attach_voice_client_hook(guild_id, vc)
+                source = PsychoacousticPCMTransformer(
+                    source,
+                    player.dsp,
+                    is_dj_speaking=(lambda gid=guild_id, d=ducker: d.is_speaking(gid)) if ducker else None,
+                )
             vc.play(source, after=after_play)
+            # Remember outgoing BPM for Feature 1.1 beatmatching on next track
+            if getattr(player, "dsp", None) is not None and getattr(next_track, "detected_bpm", None):
+                player.dsp.last_track_bpm = next_track.detected_bpm
             # Replenish the pool in the background
             self.bot.track_task(self.bot.ffmpeg_pool.replenish())
             logger.debug("FFmpegWarmPool: playing %s…", stream_url[:80])
@@ -810,6 +795,25 @@ class MusicCog(commands.Cog, name="Music"):
                 await sources.get_stream_url(next_track)
             else:
                 await self.bot.youtube.prefetch_stream_url(next_track)
+            # Gen 6.0 Feature 1.1: Background 10s PCM chunk BPM analysis during prefetch
+            p_now = self.bot.get_player(guild_id)
+            if getattr(p_now, "dsp", None) and p_now.dsp.beatmatch:
+                from dsp.pcm_engine import PCMChunkAnalyzer
+                if current_track.stream_url_cache and not current_track.detected_bpm:
+                    bpm_curr = await PCMChunkAnalyzer.detect_bpm(
+                        current_track.stream_url_cache,
+                        track_duration=current_track.duration,
+                    )
+                    if bpm_curr:
+                        current_track.detected_bpm = bpm_curr
+                        p_now.dsp.last_track_bpm = bpm_curr
+                if next_track.stream_url_cache and not next_track.detected_bpm:
+                    bpm_next = await PCMChunkAnalyzer.detect_bpm(
+                        next_track.stream_url_cache,
+                        track_duration=next_track.duration,
+                    )
+                    if bpm_next:
+                        next_track.detected_bpm = bpm_next
 
         player._prefetch_task = self.bot.track_task(_prefetch_after_delay())
 

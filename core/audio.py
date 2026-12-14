@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import math
 import shlex
-from typing import Optional
+from typing import Any, Callable, Optional
 
 from models.enums import AudioEffect, AudioQuality
 
@@ -140,6 +140,10 @@ class AudioEffectsProcessor:
         loudnorm_filter:  Optional[str]     = None,  # Gen 5.0 Multi-Profile EBU R128 Loudnorm
         gapless:          bool              = False, # Gen 5.0 Gapless low-latency buffering
         http_headers:     Optional[dict]    = None,  # Matching User-Agent / HTTP headers from yt-dlp
+        dsp_state:        Optional[Any]     = None,  # Gen 6.0 Domain 1 DSPState
+        current_volume:   float             = 1.0,   # Live player volume (0..2) for ISO 226 contour
+        prev_bpm:         Optional[float]   = None,  # Outgoing track BPM (1.1 beatmatch)
+        track_bpm:        Optional[float]   = None,  # Incoming track BPM (1.1 beatmatch)
     ) -> dict:
         """
         Return a dict with keys `before_options` and `options` suitable for
@@ -184,64 +188,145 @@ class AudioEffectsProcessor:
         if seek_sec > 0:
             before_opts += ["-ss", str(int(seek_sec))]
 
-        # -- Build filter chain ------------------------------------------------
-        filters: list[str] = []
+        # -- Build filter chain (linear -af or multi-branch -filter_complex) ---
+        stages: list[str | Callable[[str, str], str]] = []
+
+        def _add_linear(flt: Optional[str]) -> None:
+            if flt:
+                stages.append(flt)
+
+        def _add_complex(stage_fn: Optional[Callable[[str, str], str]]) -> None:
+            if stage_fn is not None:
+                stages.append(stage_fn)
+
+        compare_dry = bool(dsp_state is not None and getattr(dsp_state, "compare_dry_mode", False))
+
+        # 1.18: Linkwitz-Riley 4th-Order Subsonic Rumble Filter (24 dB/oct) — first in chain
+        if dsp_state is not None and not compare_dry:
+            from dsp.filters import (
+                build_bass_exciter_complex_stage,
+                build_beatmatch_complex_stage,
+                build_binaural_complex_stage,
+                build_crossfeed_filter,
+                build_deesser_filter,
+                build_dehum_filter,
+                build_environment_filter,
+                build_eq10_filter,
+                build_formant_filter,
+                build_lofi_complex_stage,
+                build_loudness_contour_filter,
+                build_nightmode_filter,
+                build_rumble_filter,
+                build_sidechain_complex_stage,
+                build_surround_71_filter,
+                build_true_peak_filter,
+            )
+            _add_linear(build_rumble_filter(dsp_state.rumble_filter, dsp_state.rumble_cutoff_hz))
+            # 1.14: Mains Electrical Hum Notch Filter (50/60 Hz × 1..4, Q=35)
+            _add_linear(build_dehum_filter(dsp_state.dehum))
 
         # F24: Silence trim -- strip leading/trailing silence
         if silence_trim:
-            filters.append(
+            _add_linear(
                 "silenceremove=start_periods=1:start_silence=0.1:start_threshold=-50dB"
                 ":stop_periods=-1:stop_silence=1:stop_threshold=-50dB"
             )
 
         # F22: Pitch shift (before speed so both are perceivable independently)
-        pitch_filter = _build_pitch_filter(pitch_semitones)
-        if pitch_filter:
-            filters.append(pitch_filter)
+        _add_linear(_build_pitch_filter(pitch_semitones))
+
+        # 1.13: Vocal Formant Shifter (pitch-locked spectral envelope)
+        if dsp_state is not None and not compare_dry:
+            _add_linear(build_formant_filter(dsp_state.formant))
 
         # F21: Playback speed (atempo chain, after pitch so they compose cleanly)
-        speed_chain = _build_atempo_chain(speed)
-        if speed_chain:
-            filters.append(speed_chain)
+        _add_linear(_build_atempo_chain(speed))
 
-        # Gen 5.0: Mid-Side Vocal Remover / Acapella (applied early before reverb/echo)
-        if vocal_filter:
-            filters.append(vocal_filter)
+        # 1.1: Dynamic Track-to-Track Beatmatching & Smoothstep Tempo Blending
+        if dsp_state is not None and not compare_dry and dsp_state.beatmatch and seek_sec == 0:
+            _add_complex(
+                build_beatmatch_complex_stage(
+                    prev_bpm,
+                    track_bpm,
+                    window_t=dsp_state.beatmatch_window,
+                    track_duration=track_duration,
+                )
+            )
 
-        # F2.5: Frequency Equalizer
-        if equalizer_filter:
-            filters.append(equalizer_filter)
+        if not compare_dry:
+            # Gen 5.0: Mid-Side Vocal Remover / Acapella (applied early before reverb/echo)
+            _add_linear(vocal_filter)
 
-        # Gen 5.0: Spatial 3D & Binaural Virtualizer
-        if spatial_filter:
-            filters.append(spatial_filter)
+            # F2.5: 4-Band Frequency Equalizer
+            _add_linear(equalizer_filter)
 
-        # F2.8: Audio Pan (balance)
-        if pan_filter:
-            filters.append(pan_filter)
+            if dsp_state is not None:
+                # 1.5: Parametric 10-Band Studio Equalizer (RBJ biquads)
+                _add_linear(build_eq10_filter(dsp_state.eq10_bands, dsp_state.eq10_q))
+                # 1.16: ISO 226 Fletcher-Munson Equal-Loudness Volume Compensation
+                _add_linear(build_loudness_contour_filter(dsp_state.loudness_contour, current_volume))
+                # 1.9: Intelligent Vocal De-Esser & Sibilance Tamer
+                _add_linear(build_deesser_filter(dsp_state.deesser))
+                # 1.7: Harmonic Bass Exciter & Sub-Harmonic Generator (Chebyshev T2/T3)
+                _add_complex(build_bass_exciter_complex_stage(dsp_state.bass_exciter))
+                # 1.6: Physical Modeling Lo-Fi Tape & Vinyl Simulator
+                _add_complex(build_lofi_complex_stage(dsp_state.lofi))
 
-        # F2.8: Stereo Widening / Soundstage Enhance
-        if stereo_filter:
-            filters.append(stereo_filter)
+            # Gen 5.0: Spatial 3D & Binaural Virtualizer
+            _add_linear(spatial_filter)
 
-        # Existing audio effects
-        for eff in effects:
-            f = _EFFECT_FILTERS.get(eff)
-            if f:
-                filters.append(f)
+            if dsp_state is not None:
+                # 1.4: True 7.1 Surround Sound HRIR Virtualizer
+                _add_linear(build_surround_71_filter(dsp_state.surround_71))
+                # 1.12: Environmental Reverb & Acoustic Room Re-Targeting (Sabine RT60)
+                _add_linear(build_environment_filter(dsp_state.environment))
+                # 1.10: Stereo Crossfeed for Headphone Fatigue Reduction (Bauer bs2b)
+                _add_linear(build_crossfeed_filter(dsp_state.crossfeed))
 
-        # Gen 5.0: Audio Clarity & Sub-Harmonic Remaster
-        if remaster_filter:
-            filters.append(remaster_filter)
+            # F2.8: Audio Pan (balance)
+            _add_linear(pan_filter)
 
-        # F2.6 / Gen 5.0: EBU R128 Loudnorm (Multi-profile or standard, priority over legacy dynaudnorm)
-        if loudnorm_filter:
-            filters.append(loudnorm_filter)
-        elif loudnorm:
-            filters.append("loudnorm=I=-16:TP=-1.5:LRA=11")
-        elif replay_gain:
-            # F25: Legacy Replay Gain / Normalize
-            filters.append("dynaudnorm=f=75:g=25:p=0.95")
+            # F2.8: Stereo Widening / Soundstage Enhance
+            _add_linear(stereo_filter)
+
+            # Existing audio effects
+            for eff in effects:
+                _add_linear(_EFFECT_FILTERS.get(eff))
+
+            # Gen 5.0: Audio Clarity & Sub-Harmonic Remaster
+            _add_linear(remaster_filter)
+
+            if dsp_state is not None:
+                # 1.3: Night Mode Dynamic Range Compander
+                _add_linear(build_nightmode_filter(dsp_state.nightmode))
+                # 1.15: Dynamic Sidechain Pumper (beat-synced analytic pulse)
+                sc_bpm = track_bpm or dsp_state.sidechain_bpm
+                _add_complex(build_sidechain_complex_stage(dsp_state.sidechain, bpm=sc_bpm))
+                # 1.8: Binaural Beats & Brainwave Entrainment Generator
+                _add_complex(build_binaural_complex_stage(dsp_state.binaural_state, dsp_state.binaural_level))
+
+            # F2.6 / Gen 5.0: EBU R128 Loudnorm (Multi-profile or standard, priority over legacy dynaudnorm)
+            if loudnorm_filter:
+                _add_linear(loudnorm_filter)
+            elif loudnorm:
+                _add_linear("loudnorm=I=-16:TP=-1.5:LRA=11")
+            elif replay_gain:
+                # F25: Legacy Replay Gain / Normalize
+                _add_linear("dynaudnorm=f=75:g=25:p=0.95")
+
+            # 1.11: Multi-Band 4× Oversampled True-Peak Anti-Intersample Limiter (≤ −1.0 dBTP)
+            if dsp_state is not None:
+                _add_linear(build_true_peak_filter(dsp_state.true_peak_limiter))
+        else:
+            # 1.19: Loudness-Matched Instant A/B Compare (DRY bypass + ΔG_RMS auto-makeup gain)
+            from dsp.filters import estimate_dsp_gain_delta_db
+            if dsp_state.last_dry_rms_db is not None and dsp_state.last_wet_rms_db is not None:
+                makeup_db = float(dsp_state.compare_makeup_db)
+            else:
+                makeup_db = estimate_dsp_gain_delta_db(dsp_state, remaster=bool(remaster_filter))
+                dsp_state.compare_makeup_db = makeup_db
+            if abs(makeup_db) >= 0.1:
+                _add_linear(f"volume={makeup_db:+.2f}dB")
 
         # Volume filter (only when non-unity; unity volume is handled directly by PCMVolumeTransformer)
         if not isinstance(volume, (int, float)) or math.isnan(volume) or math.isinf(volume):
@@ -249,21 +334,28 @@ class AudioEffectsProcessor:
         else:
             vol_clamped = max(0.0, min(2.0, float(volume)))
         if abs(vol_clamped - 1.0) > 0.001:
-            filters.append(f"volume={vol_clamped:.2f}")
+            _add_linear(f"volume={vol_clamped:.2f}")
 
         # F23: Crossfade fade-out -- only apply at track end if duration is known
         crossfade_secs = max(0, int(crossfade_secs)) if isinstance(crossfade_secs, (int, float)) and not math.isnan(crossfade_secs) and not math.isinf(crossfade_secs) else 0
         if crossfade_secs > 0 and track_duration and track_duration > crossfade_secs:
             fade_start = max(0, int(track_duration - crossfade_secs))
-            filters.append(f"afade=t=out:st={fade_start}:d={crossfade_secs}")
+            _add_linear(f"afade=t=out:st={fade_start}:d={crossfade_secs}")
 
-        filter_str = ",".join(filters)
+        has_complex = any(callable(s) for s in stages)
+
         # Note: do NOT add -b:a here. discord.FFmpegPCMAudio appends its own
         # output pipeline (-f s16le -ar 48000 -ac 2) internally. Adding -b:a
         # conflicts with that PCM output format and causes silent playback.
         options_parts = ["-vn"]
-        if filter_str:
-            options_parts.append(f"-af {filter_str}")
+        if stages:
+            if not has_complex:
+                filter_str = ",".join(s for s in stages if isinstance(s, str))
+                options_parts.append(f"-af {filter_str}")
+            else:
+                graph = self._compile_filter_complex(stages)
+                options_parts.append(f"-filter_complex {shlex.quote(graph)}")
+                options_parts.append("-map [aout]")
         if to_seconds is not None and to_seconds > 0:
             options_parts.append(f"-to {int(to_seconds)}")
 
@@ -271,6 +363,58 @@ class AudioEffectsProcessor:
             "before_options": " ".join(before_opts),
             "options":        " ".join(options_parts),
         }
+
+    @staticmethod
+    def _compile_filter_complex(stages: list[str | Callable[[str, str], str]]) -> str:
+        """
+        Compile mixed linear filter strings and multi-branch stage callables into a
+        single FFmpeg `-filter_complex` graph taking `[0:a]` and outputting `[aout]`.
+        """
+        grouped: list[str | Callable[[str, str], str]] = []
+        lin_buf: list[str] = []
+        for s in stages:
+            if isinstance(s, str):
+                lin_buf.append(s)
+            else:
+                if lin_buf:
+                    grouped.append(",".join(lin_buf))
+                    lin_buf = []
+                grouped.append(s)
+        if lin_buf:
+            grouped.append(",".join(lin_buf))
+
+        parts: list[str] = []
+        cur_pad = "0:a"
+        total = len(grouped)
+        for idx, item in enumerate(grouped):
+            out_pad = "aout" if idx == total - 1 else f"dsp_s{idx}"
+            if isinstance(item, str):
+                parts.append(f"[{cur_pad}]{item}[{out_pad}]")
+            else:
+                parts.append(item(cur_pad, out_pad))
+            cur_pad = out_pad
+        return ";".join(parts)
+
+    def build_options_for_player(
+        self,
+        player: Any,
+        quality: AudioQuality,
+        track: Optional[Any] = None,
+        *,
+        seek_seconds: int = 0,
+        crossfade_secs: int = 0,
+        to_seconds: Optional[int] = None,
+    ) -> dict:
+        """Delegate to module-level build_player_ffmpeg_options for uniform DSP composition."""
+        return build_player_ffmpeg_options(
+            self,
+            player,
+            quality,
+            track,
+            seek_seconds=seek_seconds,
+            crossfade_secs=crossfade_secs,
+            to_seconds=to_seconds,
+        )
 
     def build_crossfade_in_options(
         self,
@@ -296,3 +440,81 @@ class AudioEffectsProcessor:
             "before_options": "-nostdin -reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5 -reconnect_on_network_error 1 -reconnect_on_http_error 4xx,5xx -probesize 65536 -analyzeduration 0",
             "options": f"-vn -af {','.join(filters)}",
         }
+
+
+def build_player_ffmpeg_options(
+    audio_processor: Any,
+    player: Any,
+    quality: AudioQuality,
+    track: Optional[Any] = None,
+    *,
+    seek_seconds: int = 0,
+    crossfade_secs: int = 0,
+    to_seconds: Optional[int] = None,
+) -> dict:
+    """
+    Unified helper used by both `cogs/music.py` and `seek/service.py` to build
+    FFmpeg options for a `GuildPlayer` with all Gen 5.0 + Gen 6.0 Domain 1 DSP settings.
+    Calls `audio_processor.build_ffmpeg_options(...)` directly so spies/mocks stay compatible.
+    """
+    from equalizer.presets import build_equalizer_filter
+    from pan.filter import build_pan_filter, build_stereo_enhance_filter
+    from vocal.filter import build_vocal_filter
+    from spatial.filter import build_spatial_filter
+    from remaster.filter import build_remaster_filter
+    from loudnorm.filter import build_loudnorm_filter
+    from dsp.filters import clamp_stereo_width_for_phase_guard
+
+    dsp_state = getattr(player, "dsp", None)
+    phase_guard = bool(getattr(dsp_state, "phase_guard", False))
+    vocal_mode = getattr(player, "vocal_mode", None)
+    raw_stereo_w = float(getattr(player, "stereo_width", 1.0))
+    guarded_stereo_w = clamp_stereo_width_for_phase_guard(
+        raw_stereo_w,
+        phase_guard=phase_guard,
+        vocal_mode=vocal_mode,
+    )
+
+    eq_filter = build_equalizer_filter(getattr(player, "equalizer_bands", None))
+    pan_filter = build_pan_filter(getattr(player, "pan_balance", 0.0))
+    stereo_filter = build_stereo_enhance_filter(guarded_stereo_w)
+    vocal_filter = build_vocal_filter(vocal_mode, getattr(player, "vocal_suppression", 100))
+    spatial_filter = build_spatial_filter(getattr(player, "spatial_preset", None))
+    remaster_filter = build_remaster_filter(
+        getattr(player, "remaster", False),
+        getattr(player, "clarity_level", 2),
+    )
+    loudnorm_flag = getattr(player, "loudnorm", False)
+    loudnorm_filter = (
+        build_loudnorm_filter(profile=getattr(player, "loudnorm_profile", "broadcast"))
+        if loudnorm_flag else None
+    )
+    gapless_flag = getattr(player, "gapless", False)
+
+    return audio_processor.build_ffmpeg_options(
+        effects          = player.effects,
+        volume           = 1.0,  # Unity gain; live volume handled by PCMVolumeTransformer
+        quality          = quality,
+        seek_seconds     = seek_seconds,
+        speed            = player.playback_speed,
+        pitch_semitones  = player.pitch_semitones,
+        crossfade_secs   = crossfade_secs,
+        silence_trim     = player.silence_trim,
+        replay_gain      = player.replay_gain,
+        equalizer_filter = eq_filter,
+        loudnorm         = loudnorm_flag,
+        pan_filter       = pan_filter,
+        stereo_filter    = stereo_filter,
+        to_seconds       = to_seconds,
+        track_duration   = getattr(track, "duration", None) if track else None,
+        vocal_filter     = vocal_filter,
+        spatial_filter   = spatial_filter,
+        remaster_filter  = remaster_filter,
+        loudnorm_filter  = loudnorm_filter,
+        gapless          = gapless_flag,
+        http_headers     = getattr(track, "http_headers", None) if track else None,
+        dsp_state        = dsp_state,
+        current_volume   = float(getattr(player, "volume", 1.0)),
+        prev_bpm         = getattr(dsp_state, "last_track_bpm", None) if dsp_state else None,
+        track_bpm        = getattr(track, "detected_bpm", None) if track else None,
+    )

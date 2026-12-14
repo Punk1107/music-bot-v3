@@ -86,7 +86,12 @@ class EffectsCog(commands.Cog, name="Effects"):
         player.volume = level / 100
         guild = interaction.guild
         vc = guild.voice_client if guild else None
-        if vc and vc.source and hasattr(vc.source, "volume"):
+        if getattr(player, "dsp", None) and player.dsp.loudness_contour:
+            # Feature 1.16: Recompute ISO 226 Fletcher-Munson equal-loudness curve on volume change
+            if vc and vc.source and hasattr(vc.source, "volume"):
+                vc.source.volume = player.volume
+            self._restart_audio(interaction.guild_id)
+        elif vc and vc.source and hasattr(vc.source, "volume"):
             vc.source.volume = player.volume
         else:
             self._restart_audio(interaction.guild_id)

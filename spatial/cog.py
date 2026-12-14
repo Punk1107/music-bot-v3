@@ -80,6 +80,7 @@ class SpatialCog(commands.Cog, name="Spatial"):
     @app_commands.describe(preset="Select room acoustics or headphone 3D preset")
     @app_commands.choices(preset=[
         app_commands.Choice(name="🎧 Binaural (Earwax HRTF Virtualizer)", value="binaural"),
+        app_commands.Choice(name="🌐 7.1 Surround HRIR Virtualizer (Gen 6.0)", value="surround71"),
         app_commands.Choice(name="🏛️ Concert Hall (Wide Reverb & Surround)", value="hall"),
         app_commands.Choice(name="🎙️ Intimate Studio (Dry Damped Acoustics)", value="studio"),
         app_commands.Choice(name="🎛️ Club Arena (Punchy Bass & Reverb)", value="club"),
@@ -115,8 +116,9 @@ class SpatialCog(commands.Cog, name="Spatial"):
             )
         else:
             name_map = {
-                "binaural": "🎧 Binaural Headphone Virtualizer (Earwax)",
-                "hall":     "🏛️ Concert Hall (Wide Reverb)",
+                "binaural":   "🎧 Binaural Headphone Virtualizer (Earwax)",
+                "surround71": "🌐 True 7.1 Surround HRIR Virtualizer",
+                "hall":       "🏛️ Concert Hall (Wide Reverb)",
                 "studio":   "🎙️ Intimate Studio Room",
                 "club":     "🎛️ Club Arena (+4dB Bass)",
             }

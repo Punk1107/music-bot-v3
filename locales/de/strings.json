@@ -312,5 +312,8 @@
   "schedule.empty": "📭 Keine geplanten Musik-Alarme für diesen Server gefunden.",
   "schedule.list_title": "⏰ Geplante Musik-Alarme ({count})",
   "board.title": "🎵 Musik-Anfrage-Board",
-  "board.empty_desc": "Derzeit wird auf diesem Server keine Musik abgespielt.\n\n💬 **Geben Sie unten einen Songtitel ein oder fügen Sie einen YouTube/Spotify-Link ein, um abzuspielen!**\n*(Ihre Nachricht wird automatisch gelöscht, um den Kanal sauber zu halten.)*"
+  "board.empty_desc": "Derzeit wird auf diesem Server keine Musik abgespielt.\n\n💬 **Geben Sie unten einen Songtitel ein oder fügen Sie einen YouTube/Spotify-Link ein, um abzuspielen!**\n*(Ihre Nachricht wird automatisch gelöscht, um den Kanal sauber zu halten.)*",
+  "dsp.enabled": "AKTIVIERT",
+  "dsp.disabled": "DEAKTIVIERT",
+  "dsp.reset": "Alle psychoakustischen DSP-Prozessoren der Gen 6.0 wurden zurückgesetzt."
 }

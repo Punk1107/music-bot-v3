@@ -244,6 +244,40 @@ class EqualizerCog(commands.Cog, name="Equalizer"):
     async def eq_view(self, interaction: discord.Interaction) -> None:
         await self._show_eq(interaction)
 
+    @eq_group.command(name="eq10", description="Apply a 10-Band ISO Parametric Studio EQ preset (Feature 1.5)")
+    @app_commands.describe(preset="Studio 10-band preset (or studio_flat to reset)")
+    @app_commands.choices(preset=[
+        app_commands.Choice(name="Studio Flat (Reset)", value="studio_flat"),
+        app_commands.Choice(name="Audiophile V-Shape",  value="audiophile_v"),
+        app_commands.Choice(name="Vocal Presence",      value="vocal_presence"),
+        app_commands.Choice(name="Sub Theater",         value="sub_theater"),
+        app_commands.Choice(name="Acoustic Warm",       value="acoustic_warm"),
+    ])
+    async def eq_10band(self, interaction: discord.Interaction, preset: str) -> None:
+        await interaction.response.defer(ephemeral=True)
+        if not await self._check_permissions(interaction):
+            return
+        from dsp.filters import EQ10_PRESETS
+        key = preset.lower().strip()
+        if key not in EQ10_PRESETS:
+            await interaction.followup.send(
+                embed=error_embed("Invalid 10-Band Preset", f"Available: {', '.join(EQ10_PRESETS)}"),
+                ephemeral=True,
+            )
+            return
+        player = self.bot.get_player(interaction.guild_id)
+        if key == "studio_flat":
+            player.dsp.eq10_bands = {}
+            player.dsp.eq10_preset = None
+        else:
+            player.dsp.eq10_bands = dict(EQ10_PRESETS[key])
+            player.dsp.eq10_preset = key
+        self._restart_audio(interaction.guild_id)
+        await interaction.followup.send(
+            embed=success_embed("10-Band Studio EQ", f"Applied ISO 10-Band preset: **`{key}`** (use `/dsp eq10` for per-band gain & Q)."),
+            ephemeral=True,
+        )
+
     # ── Slash Command: /eq shorthand ─────────────────────────────────────────
 
     @app_commands.command(name="eq", description="Quick shortcut to apply an equalizer preset")
