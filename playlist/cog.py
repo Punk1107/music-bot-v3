@@ -459,6 +459,35 @@ class PlaylistCog(commands.Cog, name="Playlist"):
             ephemeral=True,
         )
 
+    @playlist_group.command(name="fit", description="9.26 0/1 Knapsack Time-Budget Playlist Optimizer (exact target duration)")
+    @app_commands.describe(name="Saved playlist name", minutes="Target duration budget in minutes (e.g. 45 for Pomodoro)")
+    async def fit(self, interaction: discord.Interaction, name: str, minutes: int) -> None:
+        await interaction.response.defer(ephemeral=True)
+        from core.math_engine import knapsack_time_budget_pack
+        tracks = await self.bot.db.get_playlist_tracks(interaction.user.id, interaction.guild_id, name)
+        if not tracks:
+            await interaction.followup.send(embed=error_embed("Not Found", f"Playlist `{name}` is empty or not found."), ephemeral=True)
+            return
+        budget_sec = max(60, min(7200, int(minutes) * 60))
+        weighted = [(tr, int(tr.duration or 180), float(len(tracks) - i)) for i, tr in enumerate(tracks)]
+        chosen, total_dur, _val = knapsack_time_budget_pack(weighted, budget_seconds=budget_sec, step_seconds=5)
+        if not chosen:
+            await interaction.followup.send(embed=error_embed("No Fit", f"No tracks fit within `{minutes} min`."), ephemeral=True)
+            return
+        player = self.bot.get_player(interaction.guild_id)
+        for tr in chosen:
+            tr.requested_by_id = interaction.user.id
+            tr.requested_by_name = interaction.user.display_name
+        await player.extend(chosen)
+        mins, secs = divmod(total_dur, 60)
+        await interaction.followup.send(
+            embed=success_embed(
+                "🎒 Knapsack Time-Budget Fit",
+                f"Packed **{len(chosen)}** optimal track(s) from **{name}** into `{mins}:{secs:02d}` (budget `{minutes}:00`, Δ=`{budget_sec - total_dur}s`).",
+            ),
+            ephemeral=True,
+        )
+
 
 async def setup(bot: "MusicBot") -> None:
     await bot.add_cog(PlaylistCog(bot))

@@ -177,6 +177,9 @@ class GuildPlayer:
         # ── Gen 6.0 Domain 4: Governance Panic Safe-Mode & WDRR Scheduler ────
         self.panic_frozen:      bool                      = False
         self._wdrr_scheduler:   Optional[Any]             = None
+        # ── Gen 6.0 Domain 9: 9.19 Kahan Zero-Drift Pause Clock ──────────────
+        from core.math_structures import KahanClock
+        self._pause_kahan:      KahanClock                = KahanClock(0.0)
 
         # ── Community & Fairness (GEN 5.0) ───────────────────────────────────
         self.queue_mode:         str                       = "fifo" # "fifo" or "fair"
@@ -486,10 +489,11 @@ class GuildPlayer:
             self.paused_at = datetime.now(timezone.utc)
 
     def resume(self) -> None:
-        """Resume playback and accumulate paused duration."""
+        """Resume playback and accumulate paused duration via 9.19 Kahan compensated sum."""
         if self.paused_at:
             delta = (datetime.now(timezone.utc) - self.paused_at).total_seconds()
-            self.total_paused_duration += max(0.0, delta)
+            self._pause_kahan.add(max(0.0, delta))
+            self.total_paused_duration = self._pause_kahan.total
             self.paused_at = None
 
     @property
@@ -548,13 +552,16 @@ class GuildPlayer:
             eta = int(eta / speed)
 
         queue = self.queue
-        for i, track in enumerate(queue):
-            if i + 1 >= position:  # reached or passed target position
-                break
-            dur = track.duration or 0
-            if abs(speed - 1.0) > 0.001:
-                dur = int(dur / speed)
-            eta += dur
+        if not queue or position <= 1:
+            return max(0, eta)
+        # Gen 6.0 Feature 9.25: Fenwick Tree O(log N) prefix duration sum
+        from core.math_structures import FenwickTree
+        durs = [
+            int((t.duration or 0) / speed) if abs(speed - 1.0) > 0.001 else (t.duration or 0)
+            for t in queue
+        ]
+        bit = FenwickTree(durs)
+        eta += int(bit.prefix_sum(min(len(queue), position - 1)))
         return max(0, eta)
 
     def vote_threshold(self, voice_member_count: int) -> int:

@@ -67,6 +67,7 @@ class TestUniversalI18nParity:
     def test_voice_connection_error_embed_all_locales(self, locale: str):
         embed = voice_connection_error_embed("Stage Room", 3, locale=locale)
         assert embed.title == t("error.voice_reconnect_title", locale)
+        assert embed.description is not None
         assert "Stage Room" in embed.description
         assert "3" in embed.description
 
@@ -80,6 +81,7 @@ class TestUniversalI18nParity:
     def test_rate_limited_embed_all_locales(self, locale: str):
         embed = rate_limited_embed(3.5, locale=locale)
         assert embed.title == t("error.rate_limit_title", locale)
+        assert embed.description is not None
         assert "3.5" in embed.description
 
     def test_bookmark_loaded_embed_no_raw_english_mode_in_other_languages(self):

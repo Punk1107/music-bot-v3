@@ -104,6 +104,9 @@ class DSPState:
     rumble_filter: bool = False
     rumble_cutoff_hz: float = 25.0          # 20 | 25 | 30 Hz
 
+    # Gen 6.0 Feature 9.30: Minimum-MSE Wiener Spectral Subtraction Denoiser
+    denoise: Optional[str] = None           # 'light' | 'medium' | 'strong' | None
+
     # 1.19 Loudness-Matched Instant A/B DSP Compare Toggle
     compare_dry_mode: bool = False          # True = auditioning DRY with loudness makeup
     last_wet_rms_db: Optional[float] = None

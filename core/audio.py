@@ -297,6 +297,11 @@ class AudioEffectsProcessor:
             _add_linear(remaster_filter)
 
             if dsp_state is not None:
+                # 9.30: Minimum-MSE Wiener Spectral Subtraction Denoiser (FFmpeg afftdn)
+                dn = getattr(dsp_state, "denoise", None)
+                if dn in ("light", "medium", "strong"):
+                    nr_db = {"light": 12, "medium": 20, "strong": 30}[dn]
+                    _add_linear(f"afftdn=nr={nr_db}:nf=-45:tn=1")
                 # 1.3: Night Mode Dynamic Range Compander
                 _add_linear(build_nightmode_filter(dsp_state.nightmode))
                 # 1.15: Dynamic Sidechain Pumper (beat-synced analytic pulse)

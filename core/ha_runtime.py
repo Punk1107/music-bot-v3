@@ -76,6 +76,8 @@ class SharedMemoryAudioCache:
                 pass
             shm = shared_memory.SharedMemory(create=True, size=size)
 
+        if shm.buf is None:
+            return False
         shm.buf[:size] = data
         self._entries[key] = (shm, size, time.monotonic())
         return True
@@ -86,6 +88,8 @@ class SharedMemoryAudioCache:
         if entry is None:
             return None
         shm, size, _ = entry
+        if shm.buf is None:
+            return None
         self._entries[key] = (shm, size, time.monotonic())
         return shm.buf[:size]
 

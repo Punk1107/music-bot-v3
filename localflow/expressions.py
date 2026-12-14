@@ -17,7 +17,7 @@ import operator
 import os
 import re
 import time
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, NoReturn, Optional, Sequence, Tuple
 
 # ── 8.8 Sandboxed Safe Expression Engine ({{ $json.track.bpm > 130 }}) ───────
 
@@ -74,7 +74,7 @@ _SAFE_FUNCTIONS: Dict[str, Callable[..., Any]] = {
 }
 
 
-def _raise_unsafe(msg: str) -> Any:
+def _raise_unsafe(msg: str) -> NoReturn:
     raise ValueError(f"Unsafe expression blocked: {msg}")
 
 
@@ -168,10 +168,10 @@ class SafeExpressionEvaluator:
             return fn(cls._eval_node(node.left, env), cls._eval_node(node.right, env))
 
         if isinstance(node, ast.UnaryOp):
-            fn = _SAFE_UNARYOPS.get(type(node.op))
-            if fn is None:
+            ufn = _SAFE_UNARYOPS.get(type(node.op))
+            if ufn is None:
                 _raise_unsafe(f"unary operator {type(node.op).__name__}")
-            return fn(cls._eval_node(node.operand, env))
+            return ufn(cls._eval_node(node.operand, env))
 
         if isinstance(node, ast.BoolOp):
             if isinstance(node.op, ast.And):
@@ -193,11 +193,11 @@ class SafeExpressionEvaluator:
         if isinstance(node, ast.Compare):
             left = cls._eval_node(node.left, env)
             for op, comp in zip(node.ops, node.comparators):
-                fn = _SAFE_CMPOPS.get(type(op))
-                if fn is None:
+                cfn = _SAFE_CMPOPS.get(type(op))
+                if cfn is None:
                     _raise_unsafe(f"comparison {type(op).__name__}")
                 right = cls._eval_node(comp, env)
-                if not fn(left, right):
+                if not cfn(left, right):
                     return False
                 left = right
             return True
@@ -213,13 +213,13 @@ class SafeExpressionEvaluator:
             if not isinstance(node.func, ast.Name):
                 _raise_unsafe("method calls are forbidden")
             fn_name = node.func.id
-            fn = _SAFE_FUNCTIONS.get(fn_name)
-            if fn is None:
+            sfn = _SAFE_FUNCTIONS.get(fn_name)
+            if sfn is None:
                 _raise_unsafe(f"function '{fn_name}' is not whitelisted")
             if node.keywords:
                 _raise_unsafe("keyword arguments forbidden")
             args = [cls._eval_node(a, env) for a in node.args]
-            return fn(*args)
+            return sfn(*args)
 
         _raise_unsafe(f"AST node {type(node).__name__} forbidden")
 

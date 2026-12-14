@@ -326,6 +326,7 @@ class TestHelpCommandUXUI:
     @pytest.mark.parametrize("cat_key", _CAT_KEYS)
     def test_category_embed_generation(self, cat_key: str):
         embed = build_help_embed(cat_key)
+        assert embed.title is not None and embed.description is not None
         assert HELP_CATEGORIES[cat_key]["title"] in embed.title
         assert len(embed.description) > 0
         assert len(embed.description) <= 4096
