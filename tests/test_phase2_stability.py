@@ -42,6 +42,12 @@ from utils.error_handler import (
 from core.i18n import t
 
 
+def _subcommand_names(cmds: list[Any], name: str) -> set[str]:
+    grp = next(c for c in cmds if c.name == name)
+    assert isinstance(grp, discord.app_commands.Group)
+    return {s.name for s in grp.commands}
+
+
 # ══════════════════════════════════════════════════════════════════════════════
 # Domain 1: RAM Monitoring, Leak Detection & Player Cleanup
 # ══════════════════════════════════════════════════════════════════════════════
@@ -93,22 +99,22 @@ class TestRamAndPlayerCleanup:
             duration=180,
         )
         await player.enqueue(dummy_track)
-        assert player._queue_dirty is True
+        assert getattr(player, "_queue_dirty") is True
         assert len(player) == 1
 
         # Reset flag simulating DB save
         player._queue_dirty = False
-        assert player._queue_dirty is False
+        assert getattr(player, "_queue_dirty") is False
 
         # Dequeue sets dirty
         popped = await player.dequeue()
         assert popped == dummy_track
-        assert player._queue_dirty is True
+        assert getattr(player, "_queue_dirty") is True
 
         # Clear sets dirty
         player._queue_dirty = False
         await player.clear()
-        assert player._queue_dirty is True
+        assert getattr(player, "_queue_dirty") is True
 
     @pytest.mark.asyncio
     async def test_player_destroy_method(self):
@@ -473,8 +479,8 @@ class TestPhase5ServerAutomationAndGovernance:
         player.volume = 1.0
 
         embed = request_channel_board_embed(player, locale="en")
-        assert "Music Request Board" in embed.title
-        assert "No music is currently playing" in embed.description
+        assert "Music Request Board" in (embed.title or "")
+        assert "No music is currently playing" in (embed.description or "")
 
         track = Track(
             title="Lo-Fi Chill Beats",
@@ -491,8 +497,8 @@ class TestPhase5ServerAutomationAndGovernance:
             Track(title="Next Track 2", url="", duration=150),
         ]
         embed_active = request_channel_board_embed(player, locale="en")
-        assert "Lo-Fi Chill Beats" in embed_active.title
-        field_names = [f.name for f in embed_active.fields]
+        assert "Lo-Fi Chill Beats" in (embed_active.title or "")
+        field_names = [f.name or "" for f in embed_active.fields]
         assert any("Up Next (2)" in name for name in field_names)
         assert any("Next Track 1" in str(f.value) for f in embed_active.fields)
 
@@ -555,7 +561,7 @@ class TestPhase5ServerAutomationAndGovernance:
         player.loop_mode = LoopMode.OFF
         await cast(Any, view.btn_loop.callback)(interaction)
         assert player.loop_mode == LoopMode.TRACK
-        assert "Track" in view.btn_loop.label
+        assert "Track" in (view.btn_loop.label or "")
 
     @pytest.mark.asyncio
     async def test_admin_clean_mode_and_autoresume_commands(self):
@@ -601,11 +607,11 @@ class TestPhase5ServerAutomationAndGovernance:
         cfg.auto_resume = False
         with patch("cogs.admin.get_locale", return_value="en"):
             await cast(Any, cog.autoresume.callback)(cog, interaction, state="on")
-        assert cfg.auto_resume is True
+        assert getattr(cfg, "auto_resume") is True
 
         with patch("cogs.admin.get_locale", return_value="en"):
             await cast(Any, cog.autoresume.callback)(cog, interaction, state="off")
-        assert cfg.auto_resume is False
+        assert getattr(cfg, "auto_resume") is False
 
     def test_music_scheduler_service_time_normalization(self):
         from scheduler.service import MusicSchedulerService
@@ -1058,9 +1064,9 @@ class TestPhase5ServerAutomationAndGovernance:
             await cast(Any, cog.rc_clear.callback)(cog, interaction)
 
         msg_mock.delete.assert_awaited_once()
-        assert cfg.request_channel_id is None
-        assert cfg.board_message_id is None
-        assert cfg.clean_mode is False
+        assert getattr(cfg, "request_channel_id") is None
+        assert getattr(cfg, "board_message_id") is None
+        assert getattr(cfg, "clean_mode") is False
         bot.db.save_server_config.assert_awaited_once_with(cfg)
 
     @pytest.mark.asyncio
@@ -1306,7 +1312,7 @@ class TestPhase5ServerAutomationAndGovernance:
         assert player.play_start_time is None
         assert player.paused_at is None
         assert player.total_paused_duration == 0.0
-        assert player.is_paused is False
+        assert getattr(player, "is_paused") is False
         assert player._history_track == t1
 
     def test_phase4_playback_speed_mid_track_rebases_without_jump(self):
@@ -1478,8 +1484,11 @@ class TestPhase5ServerAutomationAndGovernance:
             assert "](https://" not in desc
 
         emb_classic = now_playing_embed(player, 0x1DB954, None, theme="classic")
-        progress_field = next(f for f in emb_classic.fields if "Progress" in f.name or "ความคืบหน้า" in f.name)
-        assert "](https://youtube.com/watch?v=abc)" in progress_field.value
+        progress_field = next(
+            f for f in emb_classic.fields
+            if "Progress" in (f.name or "") or "ความคืบหน้า" in (f.name or "")
+        )
+        assert "](https://youtube.com/watch?v=abc)" in (progress_field.value or "")
 
     @pytest.mark.asyncio
     async def test_phase5_multisource_router_str_and_direct_stream_seek(self):
@@ -1554,13 +1563,13 @@ class TestPhase5ServerAutomationAndGovernance:
 
         # Applying built-in "gaming" preset must reset all Gen 5.0 DSP fields back to defaults
         _apply_preset(player, _BUILTIN_PRESETS["gaming"])
-        assert player.vocal_mode is None
+        assert getattr(player, "vocal_mode") is None
         assert player.pan_balance == 0.0
         assert player.stereo_width == 1.0
-        assert player.spatial_preset is None
-        assert player.remaster is False
-        assert player.loudnorm is False
-        assert player.gapless is False
+        assert getattr(player, "spatial_preset") is None
+        assert getattr(player, "remaster") is False
+        assert getattr(player, "loudnorm") is False
+        assert getattr(player, "gapless") is False
         assert player.equalizer_bands == {}
 
         # VocalCog: calling /vocal with suppression only when vocal_mode is None defaults to "remove"
@@ -1715,8 +1724,9 @@ class TestPhase5ServerAutomationAndGovernance:
         from radio.cog import RadioCog
         from radio.watchdog import RadioWatchdog, RadioSession
         import datetime
+        import inspect
 
-        assert asyncio.iscoroutinefunction(RadioCog.cog_unload)
+        assert inspect.iscoroutinefunction(RadioCog.cog_unload)
 
         bot = MagicMock()
         player = GuildPlayer(777)
@@ -1750,7 +1760,7 @@ class TestPhase5ServerAutomationAndGovernance:
         # User queue must NOT be cleared; radio mode is unregistered and _play_next is called
         assert len(player) == 1
         assert player.queue[0].title == "User Song"
-        assert player.is_radio_mode is False
+        assert getattr(player, "is_radio_mode") is False
         music_cog._play_next.assert_awaited_once_with(777)
 
     @pytest.mark.asyncio
@@ -1758,7 +1768,7 @@ class TestPhase5ServerAutomationAndGovernance:
         from main import MusicBot
         from models.enums import NLUIntent, LoopMode
         from core.nlu import NLUResult
-        from core.self_test import _check_permissions, _check_spotify
+        from core.self_test import _check_permissions
         from loudnorm.cog import LoudnormCog
 
         bot = MusicBot.__new__(MusicBot)
@@ -1942,7 +1952,6 @@ class TestPhase5ServerAutomationAndGovernance:
     async def test_phase7_loop_ab_clamp_and_database_quiz_guild_isolation(self, tmp_path):
         from loop_ab.service import LoopABService
         from core.database import DatabaseManager
-        import datetime as dt
         from scripts.backup_manager import TABLES_IN_ORDER
 
         assert "quiz_scores" in TABLES_IN_ORDER
@@ -1990,7 +1999,7 @@ class TestPhase5ServerAutomationAndGovernance:
     async def test_phase8_stability_fixes(self, tmp_path):
         from podcast.parser import parse_podcast_xml
         from playlist.cog import PlaylistCog
-        from sources.cog import SCSearchSelect, SCSearchView
+        from sources.cog import SCSearchView
         from cogs.effects import EffectsCog
         from cogs.health_cog import HealthCog
         from cogs.theme_cog import ThemeCog
@@ -1999,7 +2008,6 @@ class TestPhase5ServerAutomationAndGovernance:
         from autoplay.cog import AutoplayCog
         from scheduler.service import MusicSchedulerService
         from scheduler.models import ScheduledTask
-        from models.enums import AudioEffect, AudioQuality
 
         # 1. podcast parser handles XML bytes and str with encoding declaration
         rss_bytes = b'<?xml version="1.0" encoding="utf-8"?><rss version="2.0"><channel><title>Byte Cast</title><description>D</description><item><title>Ep 1</title><enclosure url="https://audio.mp3" type="audio/mpeg" length="1234"/></item></channel></rss>'
@@ -2066,7 +2074,7 @@ class TestPhase5ServerAutomationAndGovernance:
         bot_pl.cogs = {}
 
         pl_cog = PlaylistCog(bot_pl)
-        pl_cog.service.load_playlist = AsyncMock(return_value=[Track(title="Pl Track", url="https://yt", duration=100)])
+        setattr(pl_cog.service, "load_playlist", AsyncMock(return_value=[Track(title="Pl Track", url="https://yt", duration=100)]))
 
         inter_pl = MagicMock()
         inter_pl.guild_id = 999
@@ -2084,7 +2092,7 @@ class TestPhase5ServerAutomationAndGovernance:
         with patch("playlist.cog.get_locale", AsyncMock(return_value="en")):
             await cast(Any, pl_cog.play.callback)(pl_cog, inter_pl, name="My Mix", shuffle=False)
 
-        assert player_pl.is_radio_mode is False
+        assert getattr(player_pl, "is_radio_mode") is False
         bot_pl.radio_watchdog.unregister.assert_called_once_with(999)
 
         # 4. sources SCSearchSelect.callback handles interaction.message is None without error
@@ -2092,7 +2100,7 @@ class TestPhase5ServerAutomationAndGovernance:
         track_sc = Track(title="SC Song", url="https://soundcloud.com/song", duration=150)
         view_sc = SCSearchView(bot_sc, guild_id=999, tracks=[track_sc])
         select_sc = view_sc.children[0]
-        select_sc._values = ["0"]
+        setattr(select_sc, "_values", ["0"])
 
         inter_sc = MagicMock()
         inter_sc.guild_id = 999
@@ -2195,7 +2203,7 @@ class TestPhase5ServerAutomationAndGovernance:
         db_file = tmp_path / "sqlite_perf_test.db"
         db = DatabaseManager(str(db_file), migration_mode="sqlite_fallback")
         await db.initialise()
-
+        assert db._sqlite_conn is not None
         async with db._sqlite_conn.execute("SELECT name FROM sqlite_master WHERE type='index'") as cur:
             rows = await cur.fetchall()
             index_names = {r[0] for r in rows}
@@ -2310,7 +2318,6 @@ class TestPhase5ServerAutomationAndGovernance:
         from chapters.detector import _CHAPTER_OPTS
         from lyrics.service import _SUBTITLE_OPTS
         from utils.rate_limiter import RateLimiter
-        from webserver import WebServer
 
         # 1. Color thief reuses media_cache._THUMB_CACHE without redundant HTTP get
         tiny_png = (
@@ -2483,7 +2490,7 @@ class TestPhase5ServerAutomationAndGovernance:
         bot.db.record_track_played.assert_called_once()
         _, kwargs = bot.db.record_track_played.call_args
         assert kwargs["skipped"] is True
-        assert player._was_skipped is False
+        assert getattr(player, "_was_skipped") is False
 
     @pytest.mark.asyncio
     async def test_phase11_performance_and_stability(self):
@@ -2588,8 +2595,8 @@ class TestPhase5ServerAutomationAndGovernance:
 
         player._was_skipped = False
         player._queue = deque([t1, t2])
-        await cog.jump.callback(cog, interaction, 2)
-        assert player._was_skipped is True
+        await cast(Any, cog.jump.callback)(cog, interaction, 2)
+        assert getattr(player, "_was_skipped") is True
         vc.stop.assert_called_once()
 
         # 3. Bookmark load triggers _play_next when voice client is idle
@@ -2641,7 +2648,6 @@ class TestPhase5ServerAutomationAndGovernance:
     async def test_phase13_stability_and_performance_improvements(self):
         from datetime import datetime, timezone
         from core.circuit_breaker import CircuitBreaker, BreakerState
-        from core.stability import classify_exception, ExceptionKind
         from core.gateway_monitor import GatewayLatencyMonitor
         from utils.error_handler import forward_to_dev_channel
         from cogs.info import InfoCog
@@ -2705,7 +2711,7 @@ class TestPhase5ServerAutomationAndGovernance:
         interaction = MagicMock()
         interaction.response.defer = AsyncMock()
         interaction.followup.send = AsyncMock()
-        await info_cog.botstats.callback(info_cog, interaction)
+        await cast(Any, info_cog.botstats.callback)(info_cog, interaction)
         interaction.followup.send.assert_awaited_once()
 
         # 5. AnalyticsCog guild guard
@@ -2718,7 +2724,7 @@ class TestPhase5ServerAutomationAndGovernance:
         dm_interaction.response.defer = AsyncMock()
         dm_interaction.followup.send = AsyncMock()
         assert _guild_name(dm_interaction) == "Server"
-        await analytics_cog.analytics_heatmap.callback(analytics_cog, dm_interaction)
+        await cast(Any, analytics_cog.analytics_heatmap.callback)(analytics_cog, dm_interaction)
         dm_interaction.followup.send.assert_awaited_once_with(
             "This command can only be used in a server.", ephemeral=True
         )
@@ -2746,7 +2752,6 @@ class TestPhase5ServerAutomationAndGovernance:
 
     @pytest.mark.asyncio
     async def test_phase14_concurrency_audio_and_guild_guards(self, tmp_path):
-        import math
         from core.database import DatabaseManager
         from core.audio import AudioEffectsProcessor, _build_atempo_chain
         from core.spotify import SpotifyExtractor
@@ -2759,12 +2764,13 @@ class TestPhase5ServerAutomationAndGovernance:
         db_file = tmp_path / "test_phase14.db"
         db = DatabaseManager(db_path=str(db_file), migration_mode="sqlite_only")
         await db._init_sqlite()
+        assert db._sqlite_conn is not None
         cursor = await db._sqlite_conn.execute("PRAGMA journal_mode;")
         row = await cursor.fetchone()
-        assert row[0].lower() == "wal"
+        assert row is not None and row[0].lower() == "wal"
         cursor2 = await db._sqlite_conn.execute("PRAGMA busy_timeout;")
         row2 = await cursor2.fetchone()
-        assert row2[0] == 5000
+        assert row2 is not None and row2[0] == 5000
         await db.close()
 
         # 2. bot.get_player validation
@@ -2805,7 +2811,7 @@ class TestPhase5ServerAutomationAndGovernance:
         assert track is not None
         assert track.title == "Episode"
         # Non-dict item
-        assert await sp._resolve_track_item("not_a_dict", mock_yt) is None
+        assert await sp._resolve_track_item(cast(Any, "not_a_dict"), mock_yt) is None
 
         # 5. Cog interaction_check guild guards
         cogs_to_test = [MusicCog(bot_mock), QueueCog(bot_mock), EffectsCog(bot_mock), PlaybackCog(bot_mock)]
@@ -2844,7 +2850,7 @@ class TestPhase5ServerAutomationAndGovernance:
         from cogs.sleep_timer_cog import SleepTimerCog
         from podcast.cog import PodcastCog
         from radio.cog import RadioCog
-        from radio.watchdog import RadioWatchdog, RadioSession
+        from radio.watchdog import RadioWatchdog
         from podcast.parser import parse_podcast_xml, fetch_and_parse_podcast
 
         # 1. LyricsService & ChapterDetector in-memory caching
@@ -2864,13 +2870,14 @@ class TestPhase5ServerAutomationAndGovernance:
         # 2. Universal interaction_check on remaining cogs
         bot_mock = MagicMock()
         bot_mock._players = {}
+        radio_cog_15 = RadioCog(bot_mock)
         cogs_phase15 = [
             FavoritesCog(bot_mock),
             PresetsCog(bot_mock),
             ThemeCog(bot_mock),
             SleepTimerCog(bot_mock),
             PodcastCog(bot_mock),
-            RadioCog(bot_mock),
+            radio_cog_15,
         ]
         dm_inter = MagicMock()
         dm_inter.guild_id = None
@@ -2883,7 +2890,7 @@ class TestPhase5ServerAutomationAndGovernance:
         for cog in cogs_phase15:
             assert await cog.interaction_check(dm_inter) is False
             assert await cog.interaction_check(guild_inter) is True
-        cogs_phase15[5].watchdog.stop()
+        radio_cog_15.watchdog.stop()
 
         # 3. RadioWatchdog reconnect cap & safe unregister
         watchdog = RadioWatchdog(bot_mock)
@@ -2905,7 +2912,7 @@ class TestPhase5ServerAutomationAndGovernance:
 
         await watchdog._check_guild_stream(101, session)
         assert not watchdog.is_active(101)
-        assert p_mock.is_radio_mode is False
+        assert getattr(p_mock, "is_radio_mode") is False
 
         # Safe unregister on non-existent guild
         watchdog.unregister(9999999)  # does not raise
@@ -2941,13 +2948,13 @@ class TestPhase5ServerAutomationAndGovernance:
         assert player.is_active_session is False
 
         player.now_playing = Track(title="Song", url="http://s", duration=100)
-        assert player.has_tracks is True
-        assert player.is_active_session is True
+        assert getattr(player, "has_tracks") is True
+        assert getattr(player, "is_active_session") is True
 
         player.now_playing = None
         player.is_radio_mode = True
-        assert player.has_tracks is False
-        assert player.is_active_session is True
+        assert getattr(player, "has_tracks") is False
+        assert getattr(player, "is_active_session") is True
 
     @pytest.mark.asyncio
     async def test_render_deployment_voice_cookie_and_pool_fixes(self, tmp_path, monkeypatch):
@@ -3123,7 +3130,6 @@ class TestPhase5ServerAutomationAndGovernance:
     async def test_gen6_domain4_governance_rbac_and_policies(self):
         """Verify all 11 Domain 4 features (4.1 – 4.11) and strict 100-command cap."""
         from datetime import datetime, timezone
-        from governance import GovernanceHub
         from governance.policies import (
             AhoCorasickBlacklist,
             CurfewPolicy,
@@ -3152,8 +3158,10 @@ class TestPhase5ServerAutomationAndGovernance:
         n1, t1 = mz.replicate_frame(b"\x03\x04" * 100)
         assert n0 == 0 and n1 == 1
         assert abs((t1 - t0) - 0.020) < 1e-6
-        assert mz.pop_zone_frame(10)[0] == 0
-        assert mz.pop_zone_frame(30)[0] == 0
+        frame_10 = mz.pop_zone_frame(10)
+        frame_30 = mz.pop_zone_frame(30)
+        assert frame_10 is not None and frame_10[0] == 0
+        assert frame_30 is not None and frame_30[0] == 0
 
         # 4.2 Overnight-safe Curfews & Quiet Hours
         curfew = CurfewPolicy(enabled=True, start_hour=23, end_hour=7, max_volume=0.35)
@@ -3244,7 +3252,7 @@ class TestPhase5ServerAutomationAndGovernance:
         player._queue.clear()
         player.now_playing = None
         restored = pm.restore(player)
-        assert restored is not None and player.panic_frozen is False
+        assert restored is not None and getattr(player, "panic_frozen") is False
         assert len(player) == 2
 
         # 4.11 Discord Stage Channel Auto-Speaker & Dynamic Topic Manager
@@ -3266,12 +3274,10 @@ class TestPhase5ServerAutomationAndGovernance:
             await mod.setup(bot)
         cmds = bot.tree.get_commands()
         assert len(cmds) == 100
-        dj_grp = next(c for c in cmds if c.name == "djset")
         assert {"rbac", "audit", "blacklist", "panic", "multizone", "followme", "quota", "stage"}.issubset(
-            {s.name for s in dj_grp.commands}
+            _subcommand_names(cmds, "djset")
         )
-        sch_grp = next(c for c in cmds if c.name == "schedule")
-        assert "curfew" in {s.name for s in sch_grp.commands}
+        assert "curfew" in _subcommand_names(cmds, "schedule")
 
 
 
@@ -3376,6 +3382,7 @@ class TestPhase5ServerAutomationAndGovernance:
         assert len(bounds) >= 2
         res1 = hub.chunk_store.store_bytes("obj_a", payload_data, modulus_bits=10, min_chunk=512, max_chunk=4096)
         res2 = hub.chunk_store.store_bytes("obj_b", payload_data, modulus_bits=10, min_chunk=512, max_chunk=4096)
+        assert res1.total_chunks > 0
         assert res2.dedup_ratio == 1.0  # 100% chunk reuse on identical content
         assert hub.chunk_store.reassemble("obj_a") == payload_data
 
@@ -3388,7 +3395,7 @@ class TestPhase5ServerAutomationAndGovernance:
 
         # 6.3 Smart Long-Form Resume Checkpoints (SQLite fallback DB)
         db = DatabaseManager(str(tmp_path / "longform.db"))
-        db._mysql_available = False
+        setattr(db, "_mysql_available", False)
         await db.save_longform_checkpoint(100, 42, "https://pod.example/ep1.mp3", "Deep Dive Ep 1", 1245, 3600)
         cp = await db.get_longform_checkpoint(100, 42, "https://pod.example/ep1.mp3")
         assert cp is not None and cp["position_sec"] == 1245
@@ -3408,7 +3415,7 @@ class TestPhase5ServerAutomationAndGovernance:
         # 6.7 Automated Offline DB Backup + SHA-256 Verification & GFS Retention
         snap = hub.backups.create_snapshot({"guild": 100, "volume": 0.8}, label="unit")
         ok, loaded, msg = hub.backups.verify_and_load_snapshot(snap["name"])
-        assert ok is True and loaded["volume"] == 0.8
+        assert ok is True and loaded is not None and loaded["volume"] == 0.8
         assert hub.backups.apply_gfs_retention(daily_keep=7) == 0
 
         # 6.9 Portable Encrypted .mbotpkg Bundle Export/Import
@@ -3416,7 +3423,7 @@ class TestPhase5ServerAutomationAndGovernance:
         ok_bad, _, _ = import_mbotpkg(pkg, passphrase="wrong-key")
         assert ok_bad is False
         ok_good, unpacked, _ = import_mbotpkg(pkg, passphrase="secret-key")
-        assert ok_good is True and unpacked["playlists"][0]["name"] == "Chill"
+        assert ok_good is True and unpacked is not None and unpacked["playlists"][0]["name"] == "Chill"
 
         # 6.10 Dead-Link Queue Auto-Healer
         dead = Track(title="Lossless Anthem (Official Video)", url="dead://404", duration=185)
@@ -3442,12 +3449,9 @@ class TestPhase5ServerAutomationAndGovernance:
             await mod.setup(test_bot)
         cmds = test_bot.tree.get_commands()
         assert len(cmds) == 100
-        dj_grp = next(c for c in cmds if c.name == "djset")
-        assert {"record", "backup", "exportpkg", "importpkg"}.issubset({s.name for s in dj_grp.commands})
-        pl_grp = next(c for c in cmds if c.name == "playlist")
-        assert {"heal", "library"}.issubset({s.name for s in pl_grp.commands})
-        pod_grp = next(c for c in cmds if c.name == "podcast")
-        assert "resume" in {s.name for s in pod_grp.commands}
+        assert {"record", "backup", "exportpkg", "importpkg"}.issubset(_subcommand_names(cmds, "djset"))
+        assert {"heal", "library"}.issubset(_subcommand_names(cmds, "playlist"))
+        assert "resume" in _subcommand_names(cmds, "podcast")
 
 
     @pytest.mark.asyncio
@@ -3458,7 +3462,7 @@ class TestPhase5ServerAutomationAndGovernance:
         from unittest.mock import AsyncMock, MagicMock
         import config
         import main
-        from core.cluster import ClusterLeaseManager, GracefulDrainManager, HARuntimeHub, HotReloadManager, kahan_sum_ms
+        from core.cluster import ClusterLeaseManager, GracefulDrainManager, HotReloadManager, kahan_sum_ms
         from core.database import DatabaseManager
         from core.ha_runtime import (
             AIMDBitrateController,
@@ -3474,12 +3478,15 @@ class TestPhase5ServerAutomationAndGovernance:
 
         # 7.1 Zero-Copy Shared Memory IPC Audio Cache (mmap)
         shm_cache = SharedMemoryAudioCache(max_entries=4)
+        mv = None
         try:
             pcm_sample = b"\x10\x20" * 1920
             assert shm_cache.put("hot_track_1", pcm_sample) is True
             mv = shm_cache.get_view("hot_track_1")
             assert mv is not None and bytes(mv) == pcm_sample
         finally:
+            if mv is not None:
+                mv.release()
             shm_cache.close()
 
         # 7.2 Adaptive Voice Bitrate Steering (AIMD Congestion Law)
@@ -3512,7 +3519,8 @@ class TestPhase5ServerAutomationAndGovernance:
         assert ring.capacity == 16 and ring.mask == 15
         assert ring.push(b"A" * 16) is True
         assert ring.push(b"B" * 16) is True
-        assert bytes(ring.pop_view()) == b"A" * 16
+        popped_mv = ring.pop_view()
+        assert popped_mv is not None and bytes(popped_mv) == b"A" * 16
         assert ring.pop_bytes() == b"B" * 16
 
         # 7.6 Diskless Ephemeral Mode (Ramdisk :memory:)
@@ -3579,8 +3587,7 @@ class TestPhase5ServerAutomationAndGovernance:
             await mod.setup(test_bot)
         cmds = test_bot.tree.get_commands()
         assert len(cmds) == 100
-        dj_grp = next(c for c in cmds if c.name == "djset")
-        assert {"drain", "hotreload"}.issubset({s.name for s in dj_grp.commands})
+        assert {"drain", "hotreload"}.issubset(_subcommand_names(cmds, "djset"))
 
 
     @pytest.mark.asyncio
@@ -3701,7 +3708,8 @@ class TestPhase5ServerAutomationAndGovernance:
         pq.enqueue("CRITICAL", {"id": "crit"})
         pq.enqueue("NORMAL", {"id": "norm"})
         assert pq.dropped_count == 1
-        assert pq.dequeue()["id"] == "crit"
+        top_ev = pq.dequeue()
+        assert top_ev is not None and top_ev["id"] == "crit"
 
         # 8.30 Scoped Secrets Vault (PBKDF2 + Authenticated Cipher + Auto-Redaction)
         vault = ScopedSecretsVault("test-master", iterations=10_000)
@@ -3778,9 +3786,8 @@ class TestPhase5ServerAutomationAndGovernance:
             await mod.setup(test_bot)
         cmds = test_bot.tree.get_commands()
         assert len(cmds) == 100
-        sch_grp = next(c for c in cmds if c.name == "schedule")
         assert {"flow_list", "flow_template", "flow_test", "flow_verify", "flow_dlq", "macro"}.issubset(
-            {s.name for s in sch_grp.commands}
+            _subcommand_names(cmds, "schedule")
         )
 
 
@@ -4059,9 +4066,6 @@ class TestPhase5ServerAutomationAndGovernance:
             await mod.setup(test_bot)
         cmds = test_bot.tree.get_commands()
         assert len(cmds) == 100
-        pl_grp = next(c for c in cmds if c.name == "playlist")
-        assert "fit" in {s.name for s in pl_grp.commands}
-        an_grp = next(c for c in cmds if c.name == "analytics")
-        assert "trending" in {s.name for s in an_grp.commands}
-        dsp_grp = next(c for c in cmds if c.name == "dsp")
-        assert "denoise" in {s.name for s in dsp_grp.commands}
+        assert "fit" in _subcommand_names(cmds, "playlist")
+        assert "trending" in _subcommand_names(cmds, "analytics")
+        assert "denoise" in _subcommand_names(cmds, "dsp")

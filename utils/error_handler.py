@@ -154,7 +154,7 @@ _recent_errors: dict[str, float] = {}
 _suppressed_counts: dict[str, int] = {}
 
 
-def _compute_error_fingerprint(error: Exception) -> str:
+def _compute_error_fingerprint(error: BaseException) -> str:
     """Compute a deterministic hash fingerprint from the exception type and traceback frames."""
     tb_lines = traceback.format_exception(type(error), error, error.__traceback__)
     sig = f"{type(error).__name__}:" + "".join(tb_lines[-3:])
@@ -163,7 +163,7 @@ def _compute_error_fingerprint(error: Exception) -> str:
 
 async def forward_to_dev_channel(
     bot:   "MusicBot",
-    error: Exception,
+    error: BaseException,
     ctx:   Optional[discord.Interaction] = None,
 ) -> None:
     """Forward a full traceback to all configured developer log channels with deduplication & rate limiting."""
@@ -213,8 +213,8 @@ async def forward_to_dev_channel(
     content = f"```\n{ctx_info}{tb[:1700]}\n```{suppress_suffix}"
 
     for cid in channel_ids:
-        channel = bot.get_channel(cid)
-        if not channel:
+        channel: Any = bot.get_channel(cid)
+        if not channel or not hasattr(channel, "send"):
             logger.debug("forward_to_dev_channel: channel %d not found or not cached.", cid)
             continue
         try:

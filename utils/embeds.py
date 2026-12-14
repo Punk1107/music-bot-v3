@@ -68,7 +68,7 @@ def track_added_embed(
     track:      "Track",
     position:   int,
     color:      int = 0x5865F2,
-    requester:  Optional[discord.User] = None,
+    requester:  Optional[discord.abc.User] = None,
     eta_secs:   Optional[int] = None,
     locale:     str = "en",
     is_next:    bool = False,
@@ -612,9 +612,9 @@ def vote_skip_embed(
 
 def vote_clear_embed(
     queue_size:  int = 0,
-    votes:       set[int] = None,
+    votes:       Optional[set[int]] = None,
     threshold:   int = 1,
-    voters:      list[str] = None,
+    voters:      Optional[list[str]] = None,
     color:       int = 0xE74C3C,
     locale:      str = "en",
 ) -> discord.Embed:
@@ -627,9 +627,9 @@ def vote_clear_embed(
 
 def vote_shuffle_embed(
     queue_size:  int = 0,
-    votes:       set[int] = None,
+    votes:       Optional[set[int]] = None,
     threshold:   int = 1,
-    voters:      list[str] = None,
+    voters:      Optional[list[str]] = None,
     color:       int = 0x3498DB,
     locale:      str = "en",
 ) -> discord.Embed:

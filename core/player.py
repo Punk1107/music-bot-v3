@@ -96,7 +96,7 @@ class GuildPlayer:
 
         # ── Self-healing ──────────────────────────────────────────────────────
         self.last_channel_id: Optional[int]          = None
-        self.text_channel:    Optional[object]        = None  # discord.TextChannel
+        self.text_channel:    Optional[Any]          = None  # discord.TextChannel
 
         # ── Idle tracking ─────────────────────────────────────────────────────
         self.idle_since: Optional[datetime] = None
@@ -105,6 +105,7 @@ class GuildPlayer:
         # Set to True before calling vc.disconnect() from /stop or /leave so
         # that _try_reconnect knows NOT to attempt a reconnect.
         self.intentional_disconnect: bool = False
+        self._was_skipped: bool = False
 
         # ── V3: Auto-playlist ─────────────────────────────────────────────────
         self.auto_playlist_mode: bool = False
