@@ -148,8 +148,9 @@ class AutoplayService:
       reset_history(guild_id) -> None
     """
 
-    def __init__(self, youtube: "YouTubeExtractor") -> None:
+    def __init__(self, youtube: "YouTubeExtractor", intelligence_hub: Optional[object] = None) -> None:
         self._youtube = youtube
+        self._intelligence = intelligence_hub
         # Per-guild rolling dedup history: {guild_id: deque[video_id or title]}
         self._history: dict[int, deque[str]] = {}
         self._lock:    asyncio.Lock = asyncio.Lock()
@@ -304,22 +305,69 @@ class AutoplayService:
             self._mark_seen(guild_id, video_id)
 
         related = await self._fetch_related(video_id)
-        if not related:
+
+        # Gen 6.0 Domain 2: Enrich with offline 2.3 Markov predictions when available
+        candidates: list[Track] = list(related or [])
+        hub = self._intelligence
+        if hub is not None:
+            try:
+                st = hub.get_guild(guild_id)
+                seed_url = getattr(seed_track, "url", "")
+                markov_picks = st.markov.predict_next(
+                    seed_url,
+                    prev_id=st._prev_track_key,
+                    top_k=3,
+                )
+                seen_urls = {t.url for t in candidates}
+                for item_url, _score, meta in markov_picks:
+                    if item_url and item_url not in seen_urls and meta.get("title"):
+                        candidates.append(
+                            Track(
+                                title=str(meta["title"]),
+                                url=item_url,
+                                duration=int(meta.get("duration") or 0),
+                                uploader=str(meta.get("uploader") or "Unknown"),
+                            )
+                        )
+                        seen_urls.add(item_url)
+            except Exception as exc:
+                logger.debug("Smart Autoplay Markov enrichment skipped: %s", exc)
+
+        if not candidates:
             return None
 
         async with self._lock:
-            for track in related:
-                key = self._track_key(track)
-                if not self._is_seen(guild_id, key):
-                    self._mark_seen(guild_id, key)
-                    logger.info(
-                        "Smart Autoplay [guild %d]: → '%s'  (seed: '%s')",
-                        guild_id, track.title[:50], seed_track.title[:50],
-                    )
-                    return track
+            unseen = [t for t in candidates if not self._is_seen(guild_id, self._track_key(t))]
+            if not unseen:
+                logger.debug(
+                    "Smart Autoplay [guild %d]: all %d related tracks already seen",
+                    guild_id, len(candidates),
+                )
+                return None
 
-        logger.debug(
-            "Smart Autoplay [guild %d]: all %d related tracks already seen",
-            guild_id, len(related),
-        )
-        return None
+            # Gen 6.0 Features 2.14 (SGD Skip-Risk Filter) & 2.11 (Thompson Sampling Bandit)
+            if hub is not None:
+                try:
+                    safe = [t for t in unseen if not hub.should_filter_candidate(guild_id, t)]
+                    pool = safe or unseen
+                    st = hub.get_guild(guild_id)
+                    arm_ids = [t.url for t in pool]
+                    ranked = st.bandit.rank_candidates(arm_ids)
+                    best_url = ranked[0][0]
+                    chosen = next((t for t in pool if t.url == best_url), pool[0])
+                    self._mark_seen(guild_id, self._track_key(chosen))
+                    logger.info(
+                        "Smart Autoplay [guild %d]: ML-selected '%s' (filtered=%d/%d, seed='%s')",
+                        guild_id, chosen.title[:50], len(unseen) - len(safe), len(unseen), seed_track.title[:50],
+                    )
+                    return chosen
+                except Exception as exc:
+                    logger.debug("Smart Autoplay ML ranking fallback: %s", exc)
+
+            chosen = unseen[0]
+            self._mark_seen(guild_id, self._track_key(chosen))
+            logger.info(
+                "Smart Autoplay [guild %d]: → '%s'  (seed: '%s')",
+                guild_id, chosen.title[:50], seed_track.title[:50],
+            )
+            return chosen

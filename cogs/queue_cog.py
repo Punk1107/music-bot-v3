@@ -96,26 +96,90 @@ class QueueCog(commands.Cog, name="Queue"):
 
     # ── Core Queue Commands ───────────────────────────────────────────────────
 
-    @app_commands.command(name="queue", description="Show the current queue or configure scheduling mode and limits")
+    @app_commands.command(name="queue", description="Show the current queue or configure scheduling, AI sort, and deduplication")
     @app_commands.describe(
         page="Page number (default: 1)",
         mode="Queue mode: fifo (standard) or fair (round-robin fair-share)",
         per_user_limit="Maximum tracks a user can queue (0 = unlimited)",
+        sort="Gen 6.0 AI Sort: DJ Flow (2-Opt BPM/Camelot/Energy) or Mood cluster",
+        dedupe="Remove cross-version & audio-fingerprint duplicates from queue (Features 2.1 & 2.13)",
     )
-    @app_commands.choices(mode=[
-        app_commands.Choice(name="Standard FIFO (First-In-First-Out)", value="fifo"),
-        app_commands.Choice(name="Fair-Share (Round-Robin by user)", value="fair"),
-    ])
+    @app_commands.choices(
+        mode=[
+            app_commands.Choice(name="Standard FIFO (First-In-First-Out)", value="fifo"),
+            app_commands.Choice(name="Fair-Share (Round-Robin by user)", value="fair"),
+        ],
+        sort=[
+            app_commands.Choice(name="🎧 DJ Flow (BPM + Camelot + Energy 2-Opt)", value="djflow"),
+            app_commands.Choice(name="🌙 Mood: Chill", value="mood_chill"),
+            app_commands.Choice(name="📚 Mood: Focus", value="mood_focus"),
+            app_commands.Choice(name="🎉 Mood: Party", value="mood_party"),
+            app_commands.Choice(name="⚡ Mood: High Energy", value="mood_energy"),
+        ],
+    )
     async def queue_cmd(
         self,
         interaction: discord.Interaction,
         page: int = 1,
         mode: Optional[str] = None,
         per_user_limit: Optional[int] = None,
+        sort: Optional[str] = None,
+        dedupe: Optional[bool] = None,
     ) -> None:
         await interaction.response.defer()
         locale = await get_locale(interaction.guild_id, self.bot.db)
         player = self.bot.get_player(interaction.guild_id)
+
+        # Handle Gen 6.0 AI Queue Sort (2.2 Mood / 2.8 DJ Flow) or Dedupe (2.1/2.13)
+        if sort is not None or dedupe:
+            if not await self._check_dj(interaction):
+                return
+            from collections import deque
+            from intelligence.queue_ai import deduplicate_queue, optimize_dj_flow, sort_queue_by_mood
+
+            actions: list[str] = []
+            if dedupe:
+                async with player.queue_lock:
+                    kept, removed = deduplicate_queue(list(player._queue), now_playing=player.now_playing)
+                    if removed:
+                        player._queue = deque(kept)
+                        player._queue_dirty = True
+                actions.append(
+                    f"🧹 Removed **{len(removed)}** duplicate track(s) (cross-version & audio fingerprint)."
+                    if removed else "🧹 Queue is already clean — no duplicates found."
+                )
+
+            if sort is not None:
+                norm_sort = sort.lower().strip()
+                async with player.queue_lock:
+                    items = list(player._queue)
+                    if len(items) >= 2:
+                        if norm_sort == "djflow":
+                            ordered, before_c, after_c = optimize_dj_flow(items, anchor_track=player.now_playing)
+                            player._queue = deque(ordered)
+                            player._queue_dirty = True
+                            actions.append(
+                                f"🎧 **DJ Flow** optimized **{len(ordered)}** tracks "
+                                f"(transition cost `{before_c:.2f}` ➔ `{after_c:.2f}`)."
+                            )
+                        elif norm_sort.startswith("mood_"):
+                            mood_key = norm_sort.replace("mood_", "")
+                            ordered = sort_queue_by_mood(items, mood_key)
+                            player._queue = deque(ordered)
+                            player._queue_dirty = True
+                            actions.append(f"🎭 Sorted **{len(ordered)}** tracks by mood **`{mood_key.replace('_', ' ').title()}`**.")
+                    else:
+                        actions.append("Need at least 2 tracks in queue to sort.")
+
+            if interaction.guild and interaction.guild.voice_client:
+                vc = interaction.guild.voice_client
+                channel_id = vc.channel.id if vc and vc.channel else 0
+                if channel_id:
+                    self.bot.track_task(
+                        self.bot.db.save_queue(interaction.guild_id, channel_id, player.queue)
+                    )
+            await interaction.followup.send(embed=success_embed("🧠 AI Queue Intelligence", "\n".join(actions)))
+            return
 
         # Handle mode / per_user_limit configuration if supplied
         if mode is not None or per_user_limit is not None:

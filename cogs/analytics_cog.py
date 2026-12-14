@@ -413,6 +413,255 @@ class AnalyticsCog(commands.Cog, name="Analytics"):
         embed.set_footer(text=f"📊 Tier Analytics · {_guild_name(interaction)}")
         await interaction.followup.send(embed=embed)
 
+    # ── Gen 6.0 Domain 2: Algorithmic Music Intelligence Subcommands ─────────
+
+    @analytics.command(
+        name="mixguide",
+        description="🔑 2.4 Harmonic Camelot Key & BPM Mixing Advisor for current queue",
+    )
+    async def analytics_mixguide(self, interaction: discord.Interaction) -> None:
+        await interaction.response.defer(thinking=True)
+        player = self.bot.get_player(interaction.guild_id)
+        if not player.now_playing:
+            await interaction.followup.send("No track is currently playing.", ephemeral=True)
+            return
+
+        from intelligence.spectral import camelot_distance
+        intel = getattr(self.bot, "intelligence", None)
+        now = player.now_playing
+        now_prof = getattr(now, "audio_profile", None)
+        if now_prof is None and intel is not None:
+            now_prof = await intel.profile_track(now, duration_sec=20)
+
+        now_cam = now_prof.camelot_key if now_prof else "Unknown"
+        now_key = now_prof.key_name if now_prof else "Unknown"
+        now_bpm = (now_prof.bpm if now_prof else None) or getattr(now, "detected_bpm", None)
+        bpm_txt = f"{now_bpm:.1f} BPM" if now_bpm else "—"
+
+        lines = [
+            f"**Now Playing:** {now.short_title}",
+            f"**Key:** `{now_cam}` ({now_key}) · **Tempo:** `{bpm_txt}`\n",
+        ]
+        queue = player.queue[:10]
+        if queue:
+            lines.append("**Up Next Harmonic Compatibility (`d_Cam ≤ 1` = ✅):**")
+            for idx, tr in enumerate(queue, 1):
+                tp = getattr(tr, "audio_profile", None)
+                if tp and tp.camelot_key:
+                    dist = camelot_distance(now_cam, tp.camelot_key)
+                    badge = "✅ Harmonic" if dist <= 1 else f"d={dist}"
+                    tbpm = f"{tp.bpm:.0f} BPM" if tp.bpm else "—"
+                    lines.append(f"`#{idx}` {tr.short_title[:38]} — `{tp.camelot_key}` · `{tbpm}` ({badge})")
+                else:
+                    lines.append(f"`#{idx}` {tr.short_title[:38]} — *pending profile*")
+        else:
+            lines.append("*Queue is empty — add tracks to inspect harmonic transitions.*")
+
+        embed = discord.Embed(
+            title="🔑 Harmonic Camelot Mixing Advisor",
+            description="\n".join(lines),
+            color=0x1ABC9C,
+        )
+        embed.set_footer(text="Gen 6.0 Feature 2.4 • Krumhansl-Schmuckler Chroma + Camelot Wheel")
+        await interaction.followup.send(embed=embed)
+
+    @analytics.command(
+        name="chords",
+        description="🎸 2.5 Real-Time Local Chord Detection via Viterbi HMM",
+    )
+    async def analytics_chords(self, interaction: discord.Interaction) -> None:
+        await interaction.response.defer(thinking=True)
+        player = self.bot.get_player(interaction.guild_id)
+        if not player.now_playing:
+            await interaction.followup.send("No track is currently playing.", ephemeral=True)
+            return
+
+        from intelligence.spectral import format_chord_progression
+        intel = getattr(self.bot, "intelligence", None)
+        now = player.now_playing
+        prof = getattr(now, "audio_profile", None)
+        if prof is None and intel is not None:
+            prof = await intel.profile_track(now, duration_sec=25)
+
+        if not prof or not prof.chords:
+            await interaction.followup.send("Could not decode chord progression for this track.", ephemeral=True)
+            return
+
+        cur_chord = prof.chord_at(float(player.elapsed_seconds)) or prof.chords[0].chord
+        prog = format_chord_progression(prof.chords, max_chords=12)
+        embed = discord.Embed(
+            title="🎸 Local Viterbi HMM Chord Progression",
+            description=(
+                f"**Track:** {now.short_title}\n"
+                f"**Key:** `{prof.camelot_key}` ({prof.key_name})\n"
+                f"**Active Chord:** **`{cur_chord}`**\n\n"
+                f"**Progression:**\n`{prog}`"
+            ),
+            color=0x9B59B6,
+        )
+        embed.set_footer(text="Gen 6.0 Feature 2.5 • 500ms Chromagram + Log-Space Viterbi HMM")
+        await interaction.followup.send(embed=embed)
+
+    @analytics.command(
+        name="drscore",
+        description="📊 2.6 Dynamic Range (DR) Crest-Factor Audiophile Score (DR1–DR14+)",
+    )
+    async def analytics_drscore(self, interaction: discord.Interaction) -> None:
+        await interaction.response.defer(thinking=True)
+        player = self.bot.get_player(interaction.guild_id)
+        if not player.now_playing:
+            await interaction.followup.send("No track is currently playing.", ephemeral=True)
+            return
+
+        intel = getattr(self.bot, "intelligence", None)
+        now = player.now_playing
+        prof = getattr(now, "audio_profile", None)
+        if prof is None and intel is not None:
+            prof = await intel.profile_track(now, duration_sec=30)
+
+        if not prof or prof.dr_score <= 0:
+            await interaction.followup.send("Could not measure Dynamic Range for this track.", ephemeral=True)
+            return
+
+        color = 0x2ED573 if prof.dr_score >= 10 else (0xFFA502 if prof.dr_score >= 6 else 0xFF4757)
+        embed = discord.Embed(
+            title=f"📊 Dynamic Range Score: DR{prof.dr_score}",
+            description=(
+                f"**Track:** {now.short_title}\n"
+                f"**Grade:** **`DR{prof.dr_score}`** — {prof.dr_label}\n"
+                f"**Crest Factor (Top 20% 3s blocks):** `{prof.dr_db:.2f} dB`\n"
+                f"**Acoustic Mood:** `{prof.mood.replace('_', ' ').title()}`"
+            ),
+            color=color,
+        )
+        embed.set_footer(text="Gen 6.0 Feature 2.6 • DR = 20·log10(x_peak,2 / x_RMS,20%)")
+        await interaction.followup.send(embed=embed)
+
+    @analytics.command(
+        name="recommend",
+        description="🧠 2.3 & 2.10 Offline Markov + ALS/SVD Group-Consensus Recommendations",
+    )
+    @app_commands.describe(
+        count="Number of recommendations (1–10, default 5)",
+        enqueue="Automatically add recommended tracks to the queue (default: False)",
+    )
+    async def analytics_recommend(
+        self,
+        interaction: discord.Interaction,
+        count: int = 5,
+        enqueue: bool = False,
+    ) -> None:
+        await interaction.response.defer(thinking=True)
+        intel = getattr(self.bot, "intelligence", None)
+        if intel is None:
+            await interaction.followup.send("Intelligence engine not initialised.", ephemeral=True)
+            return
+
+        top_k = max(1, min(10, int(count)))
+        st = intel.get_guild(interaction.guild_id)
+        player = self.bot.get_player(interaction.guild_id)
+        vc = interaction.guild.voice_client if interaction.guild else None
+        vc_user_ids = [m.id for m in vc.channel.members if not m.bot] if (vc and vc.channel) else [interaction.user.id]
+
+        exclude = {t.url for t in player.queue if t.url}
+        if player.now_playing and player.now_playing.url:
+            exclude.add(player.now_playing.url)
+
+        # Combine 2.10 ALS/SVD VC Group Consensus + 2.3 Markov Co-Occurrence
+        picks = st.als.recommend_for_vc_group(vc_user_ids, exclude=exclude, top_k=top_k)
+        source_lbl = "ALS/SVD VC Group Consensus"
+        if not picks and player.now_playing and player.now_playing.url:
+            picks = st.markov.predict_next(
+                player.now_playing.url,
+                prev_id=st._prev_track_key,
+                exclude=exclude,
+                top_k=top_k,
+            )
+            source_lbl = "Markov + Personalized PageRank"
+
+        if not picks:
+            await interaction.followup.send(
+                "Not enough local listening history yet — play a few tracks first to train the local recommender!",
+                ephemeral=True,
+            )
+            return
+
+        from models.track import Track
+        added = 0
+        lines: list[str] = []
+        for idx, (url, score, meta) in enumerate(picks, 1):
+            title = str(meta.get("title") or url)
+            lines.append(f"`{idx}.` [{title[:55]}]({url}) *(score `{score:.2f}`)*")
+            if enqueue and url.startswith(("http://", "https://")):
+                tr = Track(
+                    title=title,
+                    url=url,
+                    duration=int(meta.get("duration") or 0),
+                    uploader=str(meta.get("uploader") or "Unknown"),
+                    requested_by_id=interaction.user.id,
+                    requested_by_name="Local AI",
+                )
+                await player.enqueue(tr)
+                added += 1
+
+        footer_extra = f" • Enqueued {added} track(s)" if enqueue else ""
+        embed = discord.Embed(
+            title="🧠 Group-Consensus Offline Recommendations",
+            description="\n".join(lines),
+            color=0x5865F2,
+        )
+        embed.set_footer(text=f"Engine: {source_lbl} ({len(vc_user_ids)} VC listener(s)){footer_extra}")
+        await interaction.followup.send(embed=embed)
+
+    @analytics.command(
+        name="dedupe",
+        description="🧹 2.1 & 2.13 Remove cross-version & audio-fingerprint duplicates from queue",
+    )
+    async def analytics_dedupe(self, interaction: discord.Interaction) -> None:
+        await interaction.response.defer(ephemeral=True)
+        from collections import deque
+        from intelligence.queue_ai import deduplicate_queue
+
+        player = self.bot.get_player(interaction.guild_id)
+        async with player.queue_lock:
+            kept, removed = deduplicate_queue(list(player._queue), now_playing=player.now_playing)
+            if removed:
+                player._queue = deque(kept)
+                player._queue_dirty = True
+
+        if removed:
+            removed_list = "\n".join(f"• {t.short_title}" for t in removed[:8])
+            desc = f"Removed **{len(removed)}** duplicate track(s):\n{removed_list}"
+        else:
+            desc = "Queue is already clean — no cross-version or fingerprint duplicates detected."
+        embed = discord.Embed(title="🧹 Smart Queue Deduplicator", description=desc, color=0x2ED573)
+        await interaction.followup.send(embed=embed, ephemeral=True)
+
+    @analytics.command(
+        name="intelligence",
+        description="🤖 Inspect local ML model telemetry (Markov, ALS/SVD, Bandit, SGD Skip-Risk, Fuzzy)",
+    )
+    async def analytics_intelligence(self, interaction: discord.Interaction) -> None:
+        await interaction.response.defer(ephemeral=True)
+        intel = getattr(self.bot, "intelligence", None)
+        if intel is None:
+            await interaction.followup.send("Intelligence engine not initialised.", ephemeral=True)
+            return
+
+        st = intel.get_guild(interaction.guild_id)
+        embed = discord.Embed(
+            title="🤖 Local Machine Learning Telemetry",
+            description="100% Local Offline Linear Algebra & Probability — Zero Cloud AI APIs",
+            color=0x5865F2,
+        )
+        embed.add_field(name="🔗 Markov Graph (2.3)", value=f"`{st.markov.vocab_size}` tracks", inline=True)
+        embed.add_field(name="🧮 ALS/SVD Matrix (2.10)", value=f"`{len(st.als._interactions)}` users · `{len(st.als._item_meta)}` items", inline=True)
+        embed.add_field(name="🎰 Bandit Arms (2.11)", value=f"`{st.bandit.arm_count}` arms", inline=True)
+        embed.add_field(name="📉 SGD Skip-Risk (2.14)", value=f"`{st.sgd_skip.samples_seen}` updates (thr=`{st.sgd_skip.skip_threshold:.2f}`)", inline=True)
+        embed.add_field(name="🔎 Fuzzy Index (2.9)", value=f"`{st.fuzzy.size}` indexed titles", inline=True)
+        embed.add_field(name="🎵 Cached Profiles", value=f"`{len(intel._profile_cache)}` tracks", inline=True)
+        await interaction.followup.send(embed=embed, ephemeral=True)
+
 
 async def setup(bot: "MusicBot") -> None:
     await bot.add_cog(AnalyticsCog(bot))

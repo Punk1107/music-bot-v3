@@ -180,6 +180,28 @@ class RegexNLU:
         stripped = text.strip()
         return len(stripped) <= 200
 
+    def autocorrect_query(
+        self,
+        query: str,
+        fuzzy_index: Optional[object] = None,
+        *,
+        min_score: float = 0.68,
+    ) -> tuple[str, Optional[str], float]:
+        """
+        Feature 2.9: Local offline typo autocorrection via 3-gram TF-IDF + Damerau-Levenshtein.
+        Returns (resolved_query, matched_doc_id_or_None, confidence_score).
+        """
+        if not query or not fuzzy_index or query.strip().startswith(("http://", "https://")):
+            return query, None, 0.0
+        query_fn = getattr(fuzzy_index, "query", None)
+        if not callable(query_fn):
+            return query, None, 0.0
+        matches = query_fn(query, top_k=1, min_score=min_score)
+        if matches:
+            doc_id, title, score = matches[0]
+            return title, doc_id, float(score)
+        return query, None, 0.0
+
 
 # ── Singleton — NLUPipeline alias for backward compat ────────────────────────
 

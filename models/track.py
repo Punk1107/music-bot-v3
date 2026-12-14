@@ -39,6 +39,7 @@ class Track:
     stream_url_expires: Optional[float]          = field(default=None, repr=False)
     http_headers:       Optional[dict[str, str]] = field(default=None, repr=False)
     detected_bpm:       Optional[float]          = field(default=None, repr=False)
+    audio_profile:      Optional[Any]            = field(default=None, repr=False)
 
     # ── Serialisation ─────────────────────────────────────────────────────────
 
