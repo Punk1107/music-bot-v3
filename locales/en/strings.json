@@ -312,5 +312,8 @@
   "schedule.empty": "📭 No scheduled music alarms found for this server.",
   "schedule.list_title": "⏰ Scheduled Music Alarms ({count})",
   "board.title": "🎵 Music Request Board",
-  "board.empty_desc": "No music is currently playing in this server.\n\n💬 **Type any song title or paste a YouTube/Spotify link below to play!**\n*(Your message will be automatically deleted to keep this channel clean.)*"
+  "board.empty_desc": "No music is currently playing in this server.\n\n💬 **Type any song title or paste a YouTube/Spotify link below to play!**\n*(Your message will be automatically deleted to keep this channel clean.)*",
+  "dsp.enabled": "ENABLED",
+  "dsp.disabled": "DISABLED",
+  "dsp.reset": "All Gen 6.0 Psychoacoustic DSP processors have been reset to defaults."
 }

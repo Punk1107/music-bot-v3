@@ -35,6 +35,7 @@ from typing import Any, Optional
 
 from models.enums import AudioEffect, LoopMode
 from models.track import Track
+from dsp import DSPState
 
 
 # ── Undo Entry (F19) ────────────────────────────────────────────────────
@@ -168,6 +169,9 @@ class GuildPlayer:
         self.clarity_level:     int                       = 2      # 1 to 5
         self.loudnorm_profile:  str                       = 'broadcast'  # broadcast, podcast, background, party
         self.chimes_enabled:    bool                      = False  # Fileless synthetic chimes
+
+        # ── Gen 6.0 Domain 1: Next-Gen Psychoacoustics & Local DSP ───────────
+        self.dsp:               DSPState                  = DSPState()
 
         # ── Community & Fairness (GEN 5.0) ───────────────────────────────────
         self.queue_mode:         str                       = "fifo" # "fifo" or "fair"
@@ -652,6 +656,8 @@ class GuildPlayer:
         self.clarity_level         = 2
         self.loudnorm_profile      = 'broadcast'
         self.chimes_enabled        = False
+        # Gen 6.0 Domain 1 DSP reset
+        self.dsp.reset()
         # Community & Fairness reset
         self.queue_mode            = "fifo"
         self.per_user_limit        = 0

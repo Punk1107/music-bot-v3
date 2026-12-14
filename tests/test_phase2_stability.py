@@ -354,7 +354,7 @@ class TestUniversalNineLanguageParity:
                 keys[loc] = set(json.load(f).keys())
 
         base_en = keys["en"]
-        assert len(base_en) == 314, f"Expected 314 keys, got {len(base_en)}"
+        assert len(base_en) == 317, f"Expected 317 keys, got {len(base_en)}"
 
         for loc in self.LOCALES:
             diff = base_en.symmetric_difference(keys[loc])

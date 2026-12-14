@@ -63,6 +63,7 @@ from webserver           import WebServer
 from autoplay.service    import AutoplayService      # Feature 1.4: Smart Autoplay
 from seek.service        import SeekService          # Features 2.1-2.4: Seek & Hot-Reload
 from loop_ab.service     import LoopABService        # Feature 2.7: Loop A-B Segment Repeat
+from dsp.voice_ducker    import VoiceDucker          # Gen 6.0 Feature 1.2: Smart Voice Ducking
 
 
 setup_logging()
@@ -105,6 +106,7 @@ _COGS = [
     "radio.cog",             # Gen 5.0: 24/7 Curated Web Radio & Livestream Directory (/radio)
     "podcast.cog",           # Gen 5.0: Native Podcast & Audio RSS XML Parser (/podcast)
     "scheduler.cog",         # Gen 5.0 Phase 5: Server Music Scheduler & Alarm Clock (/schedule)
+    "dsp.cog",               # Gen 6.0 Domain 1: Next-Gen Psychoacoustics & Advanced Local FFmpeg DSP (/dsp)
 ]
 
 
@@ -174,6 +176,9 @@ class MusicBot(commands.Bot):
 
         # ── Gateway Latency & Resilience Monitor ─────────────────────────────
         self.gateway_monitor: GatewayLatencyMonitor = GatewayLatencyMonitor()
+
+        # ── Gen 6.0 Feature 1.2: Smart Voice Ducking Coordinator ─────────────
+        self.voice_ducker: VoiceDucker = VoiceDucker(self)
 
         # ── Background task tracker ───────────────────────────────────────────
         self._background_tasks: set[asyncio.Task] = set()
@@ -588,6 +593,8 @@ class MusicBot(commands.Bot):
                 )
 
             if was_connected and not now_connected:
+                if getattr(self, "voice_ducker", None):
+                    self.voice_ducker.clear_guild(guild.id)
                 has_active_session = player.now_playing is not None or len(player) > 0
                 if not player.intentional_disconnect and has_active_session:
                     logger.info(
@@ -613,6 +620,13 @@ class MusicBot(commands.Bot):
 
         if not vc or not vc.channel:
             return
+
+        # Gen 6.0 Feature 1.2: Smart Voice Ducking & DJ Auto-Talkover
+        if getattr(self, "voice_ducker", None):
+            try:
+                await self.voice_ducker.on_voice_state_update(member, before, after)
+            except Exception as duck_exc:
+                logger.debug("voice_ducker update error: %s", duck_exc)
 
         non_bot_members = [m for m in vc.channel.members if not m.bot]
         human_count = len(non_bot_members)

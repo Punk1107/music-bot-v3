@@ -136,6 +136,11 @@ def _apply_preset(player, preset: dict[str, Any]) -> None:
     player.loudnorm_profile  = str(preset.get("loudnorm_profile", "broadcast"))
     player.gapless           = bool(preset.get("gapless", False))
 
+    # Gen 6.0 Domain 1 DSP fields
+    if hasattr(player, "dsp"):
+        from dsp import DSPState
+        player.dsp = DSPState.from_dict(preset.get("dsp"))
+
 
 def _player_to_preset(player, quality_value: str) -> dict[str, Any]:
     """Serialize current player state to a preset dict."""
@@ -161,6 +166,7 @@ def _player_to_preset(player, quality_value: str) -> dict[str, Any]:
         "loudnorm":          getattr(player, "loudnorm", False),
         "loudnorm_profile":  getattr(player, "loudnorm_profile", "broadcast"),
         "gapless":           getattr(player, "gapless", False),
+        "dsp":               player.dsp.to_dict() if hasattr(player, "dsp") else {},
     }
 
 

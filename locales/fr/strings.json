@@ -312,5 +312,8 @@
   "schedule.empty": "📭 Aucune alarme musicale programmée trouvée pour ce serveur.",
   "schedule.list_title": "⏰ Alarmes musicales programmées ({count})",
   "board.title": "🎵 Tableau de demande de musique",
-  "board.empty_desc": "Aucune musique n'est en cours de lecture sur ce serveur.\n\n💬 **Tapez un titre de chanson ou collez un lien YouTube/Spotify ci-dessous pour jouer !**\n*(Votre message sera automatiquement supprimé pour garder le salon propre.)*"
+  "board.empty_desc": "Aucune musique n'est en cours de lecture sur ce serveur.\n\n💬 **Tapez un titre de chanson ou collez un lien YouTube/Spotify ci-dessous pour jouer !**\n*(Votre message sera automatiquement supprimé pour garder le salon propre.)*",
+  "dsp.enabled": "ACTIVÉ",
+  "dsp.disabled": "DÉSACTIVÉ",
+  "dsp.reset": "Tous les processeurs DSP psychoacoustiques Gen 6.0 ont été réinitialisés."
 }

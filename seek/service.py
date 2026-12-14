@@ -100,48 +100,16 @@ class SeekService:
             logger.error("seek_to: empty stream URL for guild %d", guild_id)
             return False
 
-        # ── Build FFmpeg options with seek offset ─────────────────────────────
-        from equalizer.presets import build_equalizer_filter
-        from pan.filter import build_pan_filter, build_stereo_enhance_filter
-        from vocal.filter import build_vocal_filter
-        from spatial.filter import build_spatial_filter
-        from remaster.filter import build_remaster_filter
-        from loudnorm.filter import build_loudnorm_filter
-
-        eq_filter = build_equalizer_filter(getattr(player, "equalizer_bands", None))
-        pan_filter = build_pan_filter(getattr(player, "pan_balance", 0.0))
-        stereo_filter = build_stereo_enhance_filter(getattr(player, "stereo_width", 1.0))
-        vocal_filter = build_vocal_filter(getattr(player, "vocal_mode", None), getattr(player, "vocal_suppression", 100))
-        spatial_filter = build_spatial_filter(getattr(player, "spatial_preset", None))
-        remaster_filter = build_remaster_filter(getattr(player, "remaster", False), getattr(player, "clarity_level", 2))
-        loudnorm_flag = getattr(player, "loudnorm", False)
-        loudnorm_filter = (
-            build_loudnorm_filter(profile=getattr(player, "loudnorm_profile", "broadcast"))
-            if loudnorm_flag else None
-        )
-        gapless_flag = getattr(player, "gapless", False)
-
+        # ── Build FFmpeg options with seek offset (Gen 5.0 + Gen 6.0 DSP) ────
+        from core.audio import build_player_ffmpeg_options
         cfg_server = await self.bot.db.get_server_config(guild_id)
-        ffmpeg_opts = self.bot.audio_processor.build_ffmpeg_options(
-            effects=player.effects,
-            volume=1.0,  # Unity gain; live volume is handled by PCMVolumeTransformer
-            quality=cfg_server.audio_quality,
+        ffmpeg_opts = build_player_ffmpeg_options(
+            self.bot.audio_processor,
+            player,
+            cfg_server.audio_quality,
+            track,
             seek_seconds=target_sec,
-            speed=player.playback_speed,
-            pitch_semitones=player.pitch_semitones,
             crossfade_secs=0,  # No crossfade on seek/hot-reload
-            silence_trim=player.silence_trim,
-            replay_gain=player.replay_gain,
-            equalizer_filter=eq_filter,
-            loudnorm=loudnorm_flag,
-            pan_filter=pan_filter,
-            stereo_filter=stereo_filter,
-            vocal_filter=vocal_filter,
-            spatial_filter=spatial_filter,
-            remaster_filter=remaster_filter,
-            loudnorm_filter=loudnorm_filter,
-            gapless=gapless_flag,
-            http_headers=getattr(track, "http_headers", None),
         )
 
         before_opts = ffmpeg_opts.get("before_options", "")
@@ -182,12 +150,26 @@ class SeekService:
 
         # Start new source with seek offset
         try:
-            source = discord.FFmpegPCMAudio(
+            source: discord.AudioSource = discord.FFmpegPCMAudio(
                 stream_url,
                 before_options=before_opts,
                 options=after_opts,
             )
             source = discord.PCMVolumeTransformer(source, volume=player.volume)
+            if (
+                isinstance(source, discord.AudioSource)
+                and getattr(player, "dsp", None) is not None
+                and player.dsp.needs_realtime_pcm()
+            ):
+                from dsp.pcm_engine import PsychoacousticPCMTransformer
+                ducker = getattr(self.bot, "voice_ducker", None)
+                if ducker and player.dsp.voice_ducking:
+                    ducker.attach_voice_client_hook(guild_id, vc)
+                source = PsychoacousticPCMTransformer(
+                    source,
+                    player.dsp,
+                    is_dj_speaking=(lambda gid=guild_id, d=ducker: d.is_speaking(gid)) if ducker else None,
+                )
             vc.play(source, after=after_seek)
             if was_paused:
                 vc.pause()

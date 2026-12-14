@@ -38,6 +38,7 @@ class Track:
     stream_url_cache:   Optional[str]            = field(default=None, repr=False)
     stream_url_expires: Optional[float]          = field(default=None, repr=False)
     http_headers:       Optional[dict[str, str]] = field(default=None, repr=False)
+    detected_bpm:       Optional[float]          = field(default=None, repr=False)
 
     # ── Serialisation ─────────────────────────────────────────────────────────
 
