@@ -113,6 +113,17 @@ class DSPState:
     # Live telemetry (1.15 Hilbert analytic amplitude)
     last_analytic_rms: float = 0.0
 
+    # Gen 6.0 Domain 5 Live Broadcast Telemetry (5.7 CQT + 5.10 LUFS & Lissajous)
+    last_lufs: dict[str, Any] = field(
+        default_factory=lambda: {
+            "momentary": -70.0,
+            "short_term": -70.0,
+            "integrated": -70.0,
+            "lissajous": [],
+        }
+    )
+    last_cqt: list[float] = field(default_factory=list)
+
     def reset(self) -> None:
         """Reset all Domain 1 DSP settings & telemetry to clean defaults."""
         self.beatmatch = False

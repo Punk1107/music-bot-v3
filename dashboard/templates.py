@@ -22,12 +22,16 @@ def render_dashboard_html(port: int = 8080, api_secret: str = "") -> str:
     vis_path = base_dir / "static" / "js" / "visualizer.js"
     eq_path = base_dir / "static" / "js" / "equalizer.js"
     app_path = base_dir / "static" / "js" / "app.js"
+    v3_vis_path = base_dir / "static" / "js" / "visuals_v3.js"
+    v3_studio_path = base_dir / "static" / "js" / "studio_v3.js"
 
     html = index_path.read_text(encoding="utf-8")
     css = css_path.read_text(encoding="utf-8") if css_path.exists() else ""
     vis_js = vis_path.read_text(encoding="utf-8") if vis_path.exists() else ""
     eq_js = eq_path.read_text(encoding="utf-8") if eq_path.exists() else ""
     app_js = app_path.read_text(encoding="utf-8") if app_path.exists() else ""
+    v3_vis_js = v3_vis_path.read_text(encoding="utf-8") if v3_vis_path.exists() else ""
+    v3_studio_js = v3_studio_path.read_text(encoding="utf-8") if v3_studio_path.exists() else ""
 
     # Replace configuration placeholders
     html = html.replace("{{PORT}}", str(port)).replace("{{API_SECRET}}", api_secret)
@@ -41,12 +45,19 @@ def render_dashboard_html(port: int = 8080, api_secret: str = "") -> str:
             '<link rel="stylesheet" href="/static/css/dashboard.css">',
             f"<style>\n{css}\n</style>",
         )
-    if vis_js or eq_js or app_js:
-        bundle_js = f"\n<script>\n{vis_js}\n{eq_js}\n{app_js}\n</script>\n"
-        html = html.replace('<script src="../static/js/visualizer.js"></script>', "")
-        html = html.replace('<script src="/static/js/visualizer.js"></script>', "")
-        html = html.replace('<script src="../static/js/equalizer.js"></script>', "")
-        html = html.replace('<script src="/static/js/equalizer.js"></script>', "")
+    if vis_js or eq_js or app_js or v3_vis_js or v3_studio_js:
+        bundle_js = f"\n<script>\n{vis_js}\n{eq_js}\n{app_js}\n{v3_vis_js}\n{v3_studio_js}\n</script>\n"
+        for src_tag in (
+            '<script src="../static/js/visualizer.js"></script>',
+            '<script src="/static/js/visualizer.js"></script>',
+            '<script src="../static/js/equalizer.js"></script>',
+            '<script src="/static/js/equalizer.js"></script>',
+            '<script src="../static/js/visuals_v3.js"></script>',
+            '<script src="/static/js/visuals_v3.js"></script>',
+            '<script src="../static/js/studio_v3.js"></script>',
+            '<script src="/static/js/studio_v3.js"></script>',
+        ):
+            html = html.replace(src_tag, "")
         html = html.replace('<script src="../static/js/app.js"></script>', bundle_js)
         html = html.replace('<script src="/static/js/app.js"></script>', bundle_js)
 

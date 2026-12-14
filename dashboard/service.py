@@ -34,6 +34,15 @@ class DashboardService:
     def __init__(self, bot: "MusicBot") -> None:
         self.bot = bot
         self._listeners: set[Callable[[int, dict], Coroutine[Any, Any, None]]] = set()
+        # Gen 6.0 Feature 5.8: Per-guild Catmull-Rom Spline Automation Curves
+        from dashboard.audio_visuals import GuildAutomationCurves
+        self._automation: dict[int, GuildAutomationCurves] = {}
+
+    def get_automation_store(self, guild_id: int):
+        from dashboard.audio_visuals import GuildAutomationCurves
+        if guild_id not in self._automation:
+            self._automation[guild_id] = GuildAutomationCurves()
+        return self._automation[guild_id]
 
     def register_listener(
         self, callback: Callable[[int, dict], Coroutine[Any, Any, None]]
@@ -188,6 +197,22 @@ class DashboardService:
                 "broadcast_active": pst.broadcaster.active,
             }
 
+        # Gen 6.0 Domain 5: Dashboard v3 live telemetry & studio state
+        dsp = getattr(player, "dsp", None)
+        lufs_data = (
+            dict(dsp.last_lufs)
+            if (dsp is not None and isinstance(getattr(dsp, "last_lufs", None), dict))
+            else {"momentary": -70.0, "short_term": -70.0, "integrated": -70.0, "lissajous": []}
+        )
+        cqt_data = (
+            list(dsp.last_cqt)
+            if (dsp is not None and isinstance(getattr(dsp, "last_cqt", None), list))
+            else []
+        )
+        wf_peaks = getattr(player.now_playing, "waveform_peaks", None) if player.now_playing else None
+        custom_theme = getattr(player, "custom_embed_theme", None)
+        auto_curves = self.get_automation_store(guild_id).to_dict()
+
         return {
             "guild_id": str(guild_id),
             "guild_name": guild.name if guild else str(guild_id),
@@ -209,6 +234,13 @@ class DashboardService:
             "total_duration": total_dur,
             "intelligence": intel_data,
             "party": party_data,
+            "telemetry_v3": {
+                "lufs": lufs_data,
+                "cqt": cqt_data,
+                "waveform_ready": isinstance(wf_peaks, list) and len(wf_peaks) > 0,
+                "custom_theme": custom_theme if isinstance(custom_theme, dict) else None,
+                "automation": auto_curves,
+            },
         }
 
     # ── Playback Controls ─────────────────────────────────────────────────────
@@ -861,3 +893,157 @@ class DashboardService:
         except Exception as exc:
             logger.error("Dashboard get_lyrics error: %s", exc)
             return {"success": False, "error": str(exc), "title": track.title}
+
+    # ── Gen 6.0 Domain 5: Dashboard v3 (PWA, Waveform, CQT, LUFS, Theme, Spline)
+
+    async def get_waveform(self, guild_id: int, bins: int = 128) -> dict:
+        """Feature 5.1: Return 128-bin peak waveform + Unicode micro-waveform for current track."""
+        from dashboard.audio_visuals import (
+            extract_waveform_peaks,
+            render_unicode_waveform,
+            synthesize_deterministic_waveform,
+        )
+        player = self.bot.get_player(guild_id)
+        track = player.now_playing
+        if not track:
+            return {
+                "success": True,
+                "peaks": [0.1] * bins,
+                "unicode": render_unicode_waveform([0.1] * bins, width=24),
+                "duration": 0,
+                "progress": 0.0,
+            }
+        peaks = getattr(track, "waveform_peaks", None)
+        if not isinstance(peaks, list) or len(peaks) != bins:
+            src = track.stream_url_cache or track.url or track.title
+            if src.startswith(("http://", "https://")) and track.stream_url_cache:
+                peaks = await extract_waveform_peaks(
+                    track.stream_url_cache, bins=bins, duration_hint=float(track.duration or 0)
+                )
+            else:
+                peaks = synthesize_deterministic_waveform(f"{track.title}|{track.url}", bins=bins)
+            track.waveform_peaks = peaks
+
+        progress = player.progress_fraction()
+        return {
+            "success": True,
+            "title": track.title,
+            "duration": track.duration,
+            "progress": round(progress, 4),
+            "peaks": peaks,
+            "unicode": render_unicode_waveform(peaks, progress=progress, width=24),
+        }
+
+    def get_telemetry(self, guild_id: int) -> dict:
+        """Features 5.7 & 5.10: Live CQT musical spectrum + ITU-R BS.1770 LUFS + Lissajous XY."""
+        from dashboard.audio_visuals import cqt_bin_labels
+        player = self.bot.get_player(guild_id)
+        dsp = getattr(player, "dsp", None)
+        lufs = (
+            dict(dsp.last_lufs)
+            if (dsp is not None and isinstance(getattr(dsp, "last_lufs", None), dict))
+            else {"momentary": -70.0, "short_term": -70.0, "integrated": -70.0, "lissajous": []}
+        )
+        cqt = (
+            list(dsp.last_cqt)
+            if (dsp is not None and isinstance(getattr(dsp, "last_cqt", None), list))
+            else [0.0] * 36
+        )
+        return {
+            "success": True,
+            "guild_id": str(guild_id),
+            "cqt": cqt,
+            "cqt_labels": cqt_bin_labels(len(cqt) or 36),
+            "lufs": lufs,
+            "phase_corr": float(getattr(dsp, "last_phase_corr", 1.0)) if dsp is not None else 1.0,
+        }
+
+    async def get_embed_theme(self, guild_id: int) -> dict:
+        """Feature 5.6: Load custom visual embed theme from MySQL server_configs."""
+        default_theme = {
+            "layout": "classic",
+            "accent_hex": "#7c5cbf",
+            "show_waveform": True,
+            "show_thumbnail": True,
+            "footer_text": "Music Bot V3 · Now Playing",
+        }
+        try:
+            cfg = await self.bot.db.get_server_config(guild_id)
+            if cfg:
+                raw_layout = cfg.embed_theme.value if hasattr(cfg.embed_theme, "value") else str(cfg.embed_theme or "classic")
+                default_theme["layout"] = raw_layout
+                stored = (cfg.guild_presets or {}).get("__embed_theme__")
+                if isinstance(stored, dict):
+                    default_theme.update(stored)
+        except Exception as exc:
+            logger.debug("get_embed_theme fallback: %s", exc)
+        return {"success": True, "theme": default_theme}
+
+    async def save_embed_theme(self, guild_id: int, theme_cfg: dict) -> dict:
+        """Feature 5.6: Persist visual embed theme directly to MySQL server_configs."""
+        from models.enums import EmbedTheme
+
+        layout = str(theme_cfg.get("layout") or "classic").lower()
+        if layout not in ("classic", "spotify", "minimal", "glass"):
+            layout = "classic"
+        accent_hex = str(theme_cfg.get("accent_hex") or "#7c5cbf").strip()
+        if not (accent_hex.startswith("#") and len(accent_hex) == 7):
+            accent_hex = "#7c5cbf"
+
+        cleaned = {
+            "layout": layout,
+            "accent_hex": accent_hex,
+            "show_waveform": bool(theme_cfg.get("show_waveform", True)),
+            "show_thumbnail": bool(theme_cfg.get("show_thumbnail", True)),
+            "footer_text": str(theme_cfg.get("footer_text") or "Music Bot V3 · Now Playing")[:80],
+        }
+
+        cfg = await self.bot.db.get_server_config(guild_id)
+        if cfg:
+            cfg.embed_theme = EmbedTheme(layout)
+            if not isinstance(cfg.guild_presets, dict):
+                cfg.guild_presets = {}
+            cfg.guild_presets["__embed_theme__"] = cleaned
+            await self.bot.db.save_server_config(cfg)
+
+        player = self.bot.get_player(guild_id)
+        player.embed_theme = layout
+        player.custom_embed_theme = cleaned
+        await self.broadcast_state(guild_id)
+        return {"success": True, "theme": cleaned}
+
+    def get_automation(self, guild_id: int) -> dict:
+        """Feature 5.8: Get guild Catmull-Rom spline automation curves + sampled preview."""
+        from dashboard.audio_visuals import sample_automation_curve
+        store = self.get_automation_store(guild_id)
+        return {
+            "success": True,
+            "automation": store.to_dict(),
+            "sampled": {
+                "volume": sample_automation_curve(store.volume, num_samples=32),
+                "pan": sample_automation_curve(store.pan, num_samples=32),
+                "filter": sample_automation_curve(store.filter_cutoff, num_samples=32),
+            },
+        }
+
+    async def save_automation(self, guild_id: int, payload: dict) -> dict:
+        """Feature 5.8: Save Catmull-Rom spline curves and optionally apply at current progress."""
+        store = self.get_automation_store(guild_id)
+        if "enabled" in payload:
+            store.enabled = bool(payload["enabled"])
+        for lane in ("volume", "pan", "filter"):
+            pts = payload.get(lane)
+            if isinstance(pts, list) and len(pts) >= 2:
+                store.set_lane(lane, pts)
+
+        evaluated = None
+        if store.enabled:
+            player = self.bot.get_player(guild_id)
+            evaluated = store.evaluate_at(player.progress_fraction())
+            await self.set_volume(guild_id, evaluated["volume"])
+
+        await self.broadcast_state(guild_id)
+        res = self.get_automation(guild_id)
+        if evaluated is not None:
+            res["evaluated"] = evaluated
+        return res

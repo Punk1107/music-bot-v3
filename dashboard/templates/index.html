@@ -3,7 +3,10 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Music Bot V3 — Local Dashboard 2.0</title>
+  <meta name="theme-color" content="#7c5cbf">
+  <link rel="manifest" href="/manifest.json">
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <title>Music Bot V3 — Offline Studio Dashboard v3</title>
   <link rel="stylesheet" href="../static/css/dashboard.css">
   <style>
     /* Direct file preview fallback styling */
@@ -43,6 +46,11 @@
     </div>
 
     <div class="nav-controls">
+      <!-- 5.2 PWA Install, 5.9 Command Palette (Ctrl+K) & WCAG AA High-Contrast -->
+      <button class="btn-preset" id="btn-pwa-install" style="display:none" title="Install Offline PWA">📲 Install</button>
+      <button class="btn-preset" id="btn-cmd-palette" title="Command Palette (Ctrl+K)" aria-label="Open Command Palette">⌘K</button>
+      <button class="btn-preset" id="btn-high-contrast" aria-pressed="false" title="Toggle WCAG AA High Contrast">♿ Contrast</button>
+
       <!-- Theme Switcher -->
       <div class="theme-select-wrapper">
         <button class="btn-preset" id="btn-theme-toggle" data-theme="violet" title="Switch Theme Palette">🎨 Theme</button>
@@ -63,6 +71,9 @@
       </div>
     </div>
   </header>
+
+  <!-- 5.4 Unified Multi-Guild Tab Manager (zero-reload single-socket switcher) -->
+  <nav class="guild-tab-bar" id="multi-guild-tabs" role="tablist" aria-label="Connected Discord Servers"></nav>
 
   <!-- Main Dashboard Container -->
   <main class="container">
@@ -104,6 +115,11 @@
             <h2 class="track-title" id="track-title">Playback Idle</h2>
             <div class="track-author" id="track-author">—</div>
             <div class="track-requester" id="track-requester">Use search bar above to queue tracks</div>
+          </div>
+
+          <!-- 5.1 Interactive 128-bin Peak Waveform Seekbar -->
+          <div class="waveform-wrapper" style="width:100%; margin:0.5rem 0;">
+            <canvas id="waveform-seekbar-canvas" style="width:100%; height:56px; cursor:pointer;" aria-label="Interactive Peak Waveform Seekbar"></canvas>
           </div>
 
           <!-- Scrubber Seekbar -->
@@ -182,6 +198,25 @@
             <button class="btn-del-preset" id="btn-del-preset">✕</button>
           </div>
         </section>
+
+        <!-- 5.3 3D WebGL Visualizers, 5.7 CQT Spectrum & 5.10 Broadcast LUFS / Lissajous -->
+        <section class="card studio-v3-card">
+          <div class="card-header">
+            <div class="card-title">🌌 3D WebGL &amp; Broadcast Telemetry (v3)</div>
+            <div class="webgl-mode-row">
+              <button class="btn-preset btn-webgl-mode active" data-mode="sphere">3D Sphere</button>
+              <button class="btn-preset btn-webgl-mode" data-mode="ribbons">Ribbons</button>
+              <button class="btn-preset btn-webgl-mode" data-mode="matrix">Matrix</button>
+            </div>
+          </div>
+          <canvas id="webgl-visualizer-canvas" width="420" height="150" class="v3-canvas" aria-label="3D WebGL Audio Visualizer"></canvas>
+          <div class="v3-sub-label">CQT Logarithmic Musical Spectrum (C2–B4)</div>
+          <canvas id="cqt-spectrum-canvas" width="420" height="84" class="v3-canvas" aria-label="Constant-Q Transform Musical Spectrum"></canvas>
+          <div class="v3-meters-row">
+            <canvas id="lufs-meter-canvas" width="260" height="84" class="v3-canvas" aria-label="ITU-R BS.1770 LUFS Loudness Meter"></canvas>
+            <canvas id="lissajous-canvas" width="120" height="84" class="v3-canvas" aria-label="Lissajous Stereo Goniometer"></canvas>
+          </div>
+        </section>
       </div>
 
       <!-- Right Column: 18-Effects Board, Drag-and-Drop Queue, Karaoke Lyrics -->
@@ -232,6 +267,55 @@
           </div>
         </section>
 
+        <!-- 5.5 Virtual Dual-Deck DJ Mixer & 5.8 Catmull-Rom Spline Automation -->
+        <section class="card studio-v3-card">
+          <div class="card-header">
+            <div class="card-title">🎧 Dual-Deck Equal-Power DJ Mixer &amp; Spline Automation</div>
+          </div>
+          <div class="dj-mixer-row">
+            <button class="btn-preset" id="btn-deck-a">Deck A Cue</button>
+            <input type="range" id="dj-crossfader" min="0" max="100" value="50" style="flex:1" aria-label="Equal-Power Crossfader" />
+            <button class="btn-preset" id="btn-deck-b">Deck B Cue</button>
+          </div>
+          <div id="dj-xfade-readout" class="v3-sub-label">A: 71% | B: 71% (gA²+gB²=1.00)</div>
+
+          <div class="v3-toolbar-row">
+            <select id="automation-lane-select" class="preset-input" style="max-width:140px">
+              <option value="volume">Volume Curve</option>
+              <option value="pan">Stereo Pan Curve</option>
+              <option value="filter">Filter Cutoff Curve</option>
+            </select>
+            <label style="font-size:0.8rem"><input type="checkbox" id="automation-enabled" /> Enable Automation</label>
+            <button class="btn-save-preset" id="btn-save-automation">Save Curve</button>
+          </div>
+          <canvas id="automation-spline-canvas" width="480" height="110" class="v3-canvas" aria-label="Catmull-Rom Spline Automation Editor"></canvas>
+        </section>
+
+        <!-- 5.6 Offline Visual Embed Theme Designer (WYSIWYG -> MySQL) -->
+        <section class="card studio-v3-card">
+          <div class="card-header">
+            <div class="card-title">🎨 Visual Discord Embed Theme Designer</div>
+            <button class="btn-save-preset" id="btn-save-embed-theme">Save to MySQL</button>
+          </div>
+          <div class="v3-toolbar-row">
+            <label style="font-size:0.8rem">Accent <input type="color" id="theme-accent-color" value="#7c5cbf" /></label>
+            <select id="theme-layout-select" class="preset-input" style="max-width:130px">
+              <option value="classic">Classic</option>
+              <option value="spotify">Spotify</option>
+              <option value="minimal">Minimal</option>
+              <option value="glass">Glass</option>
+            </select>
+            <input type="text" id="theme-footer-input" class="preset-input" value="Music Bot V3 · Now Playing" maxlength="80" />
+            <label style="font-size:0.8rem"><input type="checkbox" id="theme-show-waveform" checked /> Waveform</label>
+          </div>
+          <div class="wysiwyg-embed" id="embed-wysiwyg-preview">
+            <div style="font-weight:700">🎵 Now Playing Preview</div>
+            <div id="wysiwyg-meta" style="font-size:0.78rem; color:var(--text-muted)">Layout: CLASSIC · Accent: #7c5cbf</div>
+            <div id="wysiwyg-wf" style="font-family:monospace; margin-top:0.3rem">▂▃▅▆▇██▇▆▅▃▂▄▆▇█▆▄▂</div>
+            <div id="wysiwyg-footer" style="font-size:0.72rem; color:var(--text-dim); margin-top:0.4rem">Music Bot V3 · Now Playing</div>
+          </div>
+        </section>
+
       </div>
     </div>
   </main>
@@ -248,9 +332,19 @@
   <!-- Toast Notifications -->
   <div class="toast-container" id="toast-container"></div>
 
+  <!-- 5.9 Instant Fuzzy Command Palette Modal (Ctrl+K / Cmd+K) -->
+  <div class="modal-overlay cmd-palette-modal" id="cmd-palette-modal" role="dialog" aria-modal="true" aria-label="Command Palette" style="display:none">
+    <div class="cmd-palette-box">
+      <input type="text" id="cmd-palette-input" class="cmd-palette-input" placeholder="Type a command, guild, or visualizer… (Esc to close)" autocomplete="off" />
+      <ul id="cmd-palette-results" class="cmd-palette-list" role="listbox"></ul>
+    </div>
+  </div>
+  <!-- 5.9 WCAG AA Screen-Reader ARIA Live Announcer -->
+  <div id="aria-live-region" class="sr-only" aria-live="polite" aria-atomic="true"></div>
+
   <!-- Footer -->
   <footer class="footer">
-    Music Bot V3 · Next-Gen Web Dashboard 2.0 · 100% Offline Single-Page Architecture
+    Music Bot V3 · Native Offline Studio Dashboard v3 · 100% Zero-CDN PWA
   </footer>
 
   <!-- Runtime Config -->
@@ -265,5 +359,7 @@
   <script src="../static/js/visualizer.js"></script>
   <script src="../static/js/equalizer.js"></script>
   <script src="../static/js/app.js"></script>
+  <script src="../static/js/visuals_v3.js"></script>
+  <script src="../static/js/studio_v3.js"></script>
 </body>
 </html>

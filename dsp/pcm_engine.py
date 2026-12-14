@@ -78,6 +78,10 @@ class PsychoacousticPCMTransformer(discord.AudioSource):
         # Live RMS smoothing (1.19)
         self._rolling_rms: float = 0.0
         self._frame_counter: int = 0
+        # Gen 6.0 Domain 5: Live Broadcast LUFS / Lissajous (5.10) & CQT (5.7)
+        from dashboard.audio_visuals import BroadcastMeter, ConstantQAnalyzer
+        self._broadcast_meter = BroadcastMeter(max_lissajous_points=48)
+        self._cqt_analyzer = ConstantQAnalyzer(sample_rate=48000, num_bins=36, max_window=256)
 
     @property
     def volume(self) -> float:
@@ -135,9 +139,24 @@ class PsychoacousticPCMTransformer(discord.AudioSource):
             else:
                 dsp.phase_clamp_active = False
 
+            # Gen 6.0 Feature 5.10: ITU-R BS.1770 LUFS + Lissajous Goniometer (100ms cadence)
+            dsp.last_lufs = self._broadcast_meter.ingest_pcm(ret)
+
         # ── Live RMS metering (1.19) & Hilbert analytic envelope (1.15) ──────
         if self._frame_counter % 10 == 0:
             rms = pcm_rms_linear(ret)
+            # Gen 6.0 Feature 5.7: Constant-Q Transform (CQT) logarithmic spectrum (200ms cadence)
+            usable_cqt = (len(ret) // 4) * 4
+            if usable_cqt >= 512:
+                arr_cqt = array.array("h")
+                arr_cqt.frombytes(ret[:usable_cqt])
+                n_pairs = len(arr_cqt) // 2
+                take = min(256, n_pairs)
+                mono_cqt = [
+                    ((arr_cqt[i * 2] + arr_cqt[i * 2 + 1]) * 0.5) / 32768.0
+                    for i in range(n_pairs - take, n_pairs)
+                ]
+                dsp.last_cqt = self._cqt_analyzer.compute(mono_cqt)
             self._rolling_rms = (0.75 * self._rolling_rms + 0.25 * rms) if self._rolling_rms > 0 else rms
             if self._rolling_rms > 1e-6:
                 rms_db = round(20.0 * math.log10(self._rolling_rms), 2)

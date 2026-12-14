@@ -315,6 +315,78 @@ class DashboardRouter:
         status = 200 if res.get("success") else 400
         return web.json_response(res, status=status)
 
+    # ── Gen 6.0 Domain 5: PWA & Studio v3 Handlers ───────────────────────────
+
+    async def handle_manifest(self, request: web.Request) -> web.Response:
+        """Feature 5.2: Self-hosted PWA manifest.json."""
+        from dashboard.pwa import PWA_MANIFEST_JSON
+        return web.Response(
+            text=PWA_MANIFEST_JSON,
+            content_type="application/manifest+json",
+            headers={"Cache-Control": "public, max-age=3600"},
+        )
+
+    async def handle_service_worker(self, request: web.Request) -> web.Response:
+        """Feature 5.2: Self-hosted offline-first Service Worker sw.js."""
+        from dashboard.pwa import PWA_SERVICE_WORKER_JS
+        return web.Response(
+            text=PWA_SERVICE_WORKER_JS,
+            content_type="application/javascript",
+            headers={"Service-Worker-Allowed": "/", "Cache-Control": "no-cache"},
+        )
+
+    async def handle_pwa_icon(self, request: web.Request) -> web.Response:
+        """Feature 5.2: Self-hosted vector SVG app icon."""
+        from dashboard.pwa import PWA_ICON_SVG
+        return web.Response(
+            text=PWA_ICON_SVG,
+            content_type="image/svg+xml",
+            headers={"Cache-Control": "public, max-age=86400"},
+        )
+
+    async def api_waveform(self, request: web.Request) -> web.Response:
+        """Feature 5.1: 128-bin peak waveform & Unicode micro-waveform."""
+        self._require_auth(request)
+        gid = self._parse_guild_id(request)
+        res = await self.service.get_waveform(gid, bins=128)
+        return web.json_response(res)
+
+    async def api_telemetry(self, request: web.Request) -> web.Response:
+        """Features 5.7 & 5.10: CQT musical spectrum + Broadcast LUFS + Lissajous XY."""
+        self._require_auth(request)
+        gid = self._parse_guild_id(request)
+        res = self.service.get_telemetry(gid)
+        return web.json_response(res)
+
+    async def api_get_theme(self, request: web.Request) -> web.Response:
+        """Feature 5.6: Read custom Embed Theme Designer settings."""
+        self._require_auth(request)
+        gid = self._parse_guild_id(request)
+        res = await self.service.get_embed_theme(gid)
+        return web.json_response(res)
+
+    async def api_save_theme(self, request: web.Request) -> web.Response:
+        """Feature 5.6: Save custom Embed Theme Designer settings to MySQL server_configs."""
+        self._require_auth(request)
+        gid = self._parse_guild_id(request)
+        body = await self._parse_json_body(request)
+        res = await self.service.save_embed_theme(gid, body)
+        return web.json_response(res)
+
+    async def api_get_automation(self, request: web.Request) -> web.Response:
+        """Feature 5.8: Get guild Catmull-Rom spline automation curves."""
+        self._require_auth(request)
+        gid = self._parse_guild_id(request)
+        return web.json_response(self.service.get_automation(gid))
+
+    async def api_save_automation(self, request: web.Request) -> web.Response:
+        """Feature 5.8: Save guild Catmull-Rom spline automation curves."""
+        self._require_auth(request)
+        gid = self._parse_guild_id(request)
+        body = await self._parse_json_body(request)
+        res = await self.service.save_automation(gid, body)
+        return web.json_response(res)
+
     # ── Router Registration ───────────────────────────────────────────────────
 
     def register_routes(self, app: web.Application) -> None:
@@ -324,9 +396,12 @@ class DashboardRouter:
         if static_dir.exists():
             app.router.add_static("/static", path=str(static_dir), name="dashboard_static")
 
-        # Pages & WebSocket
+        # Pages, PWA & WebSocket
         app.router.add_get("/", self.handle_dashboard_page)
         app.router.add_get("/dashboard", self.handle_dashboard_page)
+        app.router.add_get("/manifest.json", self.handle_manifest)
+        app.router.add_get("/sw.js", self.handle_service_worker)
+        app.router.add_get("/icon.svg", self.handle_pwa_icon)
         app.router.add_get("/ws/dashboard", self.handle_ws)
 
         # Dashboard REST API
@@ -334,6 +409,12 @@ class DashboardRouter:
         app.router.add_get("/api/v1/dashboard/search", self.api_search)
         app.router.add_get("/api/v1/guild/{id}/state", self.api_get_guild_state)
         app.router.add_get("/api/v1/guild/{id}/lyrics", self.api_lyrics)
+        app.router.add_get("/api/v1/guild/{id}/waveform", self.api_waveform)
+        app.router.add_get("/api/v1/guild/{id}/telemetry", self.api_telemetry)
+        app.router.add_get("/api/v1/guild/{id}/theme", self.api_get_theme)
+        app.router.add_post("/api/v1/guild/{id}/theme", self.api_save_theme)
+        app.router.add_get("/api/v1/guild/{id}/automation", self.api_get_automation)
+        app.router.add_post("/api/v1/guild/{id}/automation", self.api_save_automation)
 
         # Equalizer & Presets
         app.router.add_post("/api/v1/guild/{id}/equalizer", self.api_equalizer)
