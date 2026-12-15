@@ -120,13 +120,12 @@ class MetricsCollector:
         # Discord metrics
         try:
             snap.guild_count = len(self._bot.guilds)
+            vcs = [g.voice_client for g in self._bot.guilds if g.voice_client is not None]
             snap.voice_connections = sum(
-                1 for g in self._bot.guilds
-                if g.voice_client and g.voice_client.is_connected()
+                1 for vc in vcs if getattr(vc, "is_connected", lambda: False)()
             )
             snap.voice_playing = sum(
-                1 for g in self._bot.guilds
-                if g.voice_client and g.voice_client.is_playing()
+                1 for vc in vcs if getattr(vc, "is_playing", lambda: False)()
             )
             snap.active_players = sum(
                 1 for p in self._bot._players.values() if p.now_playing
@@ -137,16 +136,22 @@ class MetricsCollector:
         except Exception as exc:
             logger.debug("Metrics: discord stats error: %s", exc)
 
-        # System resources
+        # System resources (psutil if available, pure-stdlib /proc fallback on Linux)
         try:
-            import psutil, os
+            import importlib, os
+            psutil = importlib.import_module("psutil")
             proc = psutil.Process(os.getpid())
             snap.cpu_pct    = psutil.cpu_percent(interval=None)
             vm              = psutil.virtual_memory()
             snap.ram_pct    = vm.percent
             snap.ram_rss_mb = proc.memory_info().rss / (1024 * 1024)
-        except Exception as exc:
-            logger.debug("Metrics: psutil error: %s", exc)
+        except Exception:
+            from core.stability import read_process_memory_mb, read_system_memory_info
+            rss_mb, _ = read_process_memory_mb(prefer_psutil=False)
+            sys_mem = read_system_memory_info(prefer_psutil=False)
+            snap.ram_rss_mb = rss_mb
+            if sys_mem:
+                snap.ram_pct = sys_mem["percent"]
 
         # WebSocket latency
         try:

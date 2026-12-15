@@ -2216,6 +2216,69 @@ class DatabaseManager:
             rows = await cursor.fetchall()
             return [Track.from_json(r["track_data"]) for r in rows]
 
+    async def replace_playlist_tracks(
+        self,
+        user_id:  int,
+        guild_id: int,
+        name:     str,
+        tracks:   list[Track],
+    ) -> bool:
+        """
+        Replace all tracks in an existing playlist owned by `user_id` (used by
+        Feature 6.10 Dead-Link Queue Auto-Healer) without altering playlist metadata.
+        """
+        clean_name = name.strip()[:100]
+        if self.is_mysql_active:
+            async def _op(conn: aiomysql.Connection, cur: aiomysql.DictCursor) -> bool:
+                await cur.execute(
+                    """
+                    SELECT id FROM user_playlists
+                    WHERE user_id = %s AND name = %s
+                    ORDER BY (guild_id = %s) DESC
+                    LIMIT 1
+                    """,
+                    (user_id, clean_name, guild_id),
+                )
+                pl = await cur.fetchone()
+                if not pl:
+                    return False
+                pl_id = pl["id"]
+                await cur.execute("DELETE FROM playlist_tracks WHERE playlist_id = %s", (pl_id,))
+                if tracks:
+                    track_rows = [(pl_id, pos, t.to_json()) for pos, t in enumerate(tracks)]
+                    await cur.executemany(
+                        "INSERT INTO playlist_tracks (playlist_id, position, track_data) VALUES (%s, %s, %s)",
+                        track_rows,
+                    )
+                await conn.commit()
+                return True
+
+            return bool(await self._run_mysql(_op, guild_id=guild_id))
+
+        async with self._sqlite_connect() as conn:
+            cursor = await conn.execute(
+                """
+                SELECT id FROM user_playlists
+                WHERE user_id = ? AND name = ?
+                ORDER BY (guild_id = ?) DESC
+                LIMIT 1
+                """,
+                (user_id, clean_name, guild_id),
+            )
+            pl = await cursor.fetchone()
+            if not pl:
+                return False
+            pl_id = pl["id"]
+            await conn.execute("DELETE FROM playlist_tracks WHERE playlist_id = ?", (pl_id,))
+            if tracks:
+                track_rows = [(pl_id, pos, t.to_json()) for pos, t in enumerate(tracks)]
+                await conn.executemany(
+                    "INSERT INTO playlist_tracks (playlist_id, position, track_data) VALUES (?, ?, ?)",
+                    track_rows,
+                )
+            await conn.commit()
+            return True
+
     async def list_playlists(
         self,
         user_id:  int,
@@ -3453,7 +3516,7 @@ class DatabaseManager:
                     "SELECT track_data FROM history WHERE guild_id = ? ORDER BY id DESC LIMIT 50",
                     (guild_id,),
                 )
-                recent = await cursor.fetchall()
+                recent = list(await cursor.fetchall())
                 if recent:
                     row = random.choice(recent)
             if row and row["track_data"]:

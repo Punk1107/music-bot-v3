@@ -108,8 +108,9 @@ class VoiceDucker:
             return
 
         # Left bot's voice channel or muted -> stop ducking for this user
-        in_bot_channel = bool(after.channel and after.channel.id == vc.channel.id)
-        is_muted = bool(after.self_mute or after.mute or after.suppress)
+        vc_ch_id = getattr(vc.channel, "id", None)
+        in_bot_channel = bool(after.channel and after.channel.id == vc_ch_id)
+        is_muted = after.self_mute or after.mute or after.suppress
         if not in_bot_channel or is_muted:
             self.set_user_speaking(guild.id, member.id, False)
             return
@@ -118,12 +119,12 @@ class VoiceDucker:
         self.attach_voice_client_hook(guild.id, vc)
 
         # If DJ just unmuted from muted state, engage brief talkover pulse if no speaking packets arrive
-        was_muted = bool(before.self_mute or before.mute or before.suppress)
+        was_muted = before.self_mute or before.mute or before.suppress
         if was_muted and not is_muted:
             if await self._is_authorized_dj(member):
                 self.set_user_speaking(guild.id, member.id, True)
 
-    def attach_voice_client_hook(self, guild_id: int, vc: Optional[discord.VoiceClient]) -> None:
+    def attach_voice_client_hook(self, guild_id: int, vc: Optional[discord.VoiceProtocol]) -> None:
         """
         Attach a non-invasive listener to `vc.ws.received_message` to observe
         Discord Voice Gateway OP 5 (SPEAKING) bitflags in real time.
@@ -161,7 +162,10 @@ class VoiceDucker:
                                     )
             except Exception:
                 pass
-            await orig_received(msg)
+            import inspect
+            res = orig_received(msg)
+            if inspect.isawaitable(res):
+                await res
 
         try:
             ws.received_message = _wrapped_received  # type: ignore[method-assign]

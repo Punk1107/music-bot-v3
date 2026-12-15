@@ -21,6 +21,7 @@ import logging
 import math
 import os
 import random
+import sys
 import threading
 import time
 import tracemalloc
@@ -392,6 +393,118 @@ _LEAK_THREAD_GROWTH   = 20     # warn if thread count grew by this many
 _LEAK_TASK_GROWTH     = 50     # warn if asyncio task count grew by this many
 
 
+def _parse_proc_status_kb(text: str) -> tuple[float, float]:
+    """Parse Linux /proc/self/status text and return (rss_mb, vms_mb)."""
+    rss_kb = 0.0
+    vms_kb = 0.0
+    for line in text.splitlines():
+        if line.startswith("VmRSS:"):
+            parts = line.split()
+            if len(parts) >= 2:
+                try:
+                    rss_kb = float(parts[1])
+                except ValueError:
+                    pass
+        elif line.startswith("VmSize:"):
+            parts = line.split()
+            if len(parts) >= 2:
+                try:
+                    vms_kb = float(parts[1])
+                except ValueError:
+                    pass
+    return rss_kb / 1024.0, vms_kb / 1024.0
+
+
+def _parse_proc_meminfo(text: str) -> Optional[dict[str, float]]:
+    """Parse Linux /proc/meminfo text and return {used_mb, total_mb, percent}."""
+    total_kb = 0.0
+    avail_kb = -1.0
+    free_kb = 0.0
+    for line in text.splitlines():
+        parts = line.split()
+        if len(parts) < 2:
+            continue
+        key = parts[0]
+        try:
+            val = float(parts[1])
+        except ValueError:
+            continue
+        if key == "MemTotal:":
+            total_kb = val
+        elif key == "MemAvailable:":
+            avail_kb = val
+        elif key == "MemFree:":
+            free_kb = val
+    if total_kb <= 0:
+        return None
+    effective_avail = avail_kb if avail_kb >= 0 else free_kb
+    used_kb = max(0.0, total_kb - effective_avail)
+    return {
+        "used_mb": used_kb / 1024.0,
+        "total_mb": total_kb / 1024.0,
+        "percent": (used_kb / total_kb) * 100.0,
+    }
+
+
+def read_process_memory_mb(*, prefer_psutil: bool = True) -> tuple[float, float]:
+    """
+    Return (rss_mb, vms_mb) for the current process without requiring psutil.
+    Preference order: psutil -> Linux /proc/self/status -> POSIX resource.getrusage -> (0.0, 0.0).
+    """
+    if prefer_psutil:
+        try:
+            import importlib
+            psutil_mod = importlib.import_module("psutil")
+            mi = psutil_mod.Process(os.getpid()).memory_info()
+            return mi.rss / (1024.0 * 1024.0), mi.vms / (1024.0 * 1024.0)
+        except Exception:
+            pass
+
+    try:
+        with open("/proc/self/status", "r", encoding="utf-8") as fh:
+            rss_mb, vms_mb = _parse_proc_status_kb(fh.read())
+            if rss_mb > 0.0 or vms_mb > 0.0:
+                return rss_mb, vms_mb
+    except OSError:
+        pass
+
+    try:
+        import importlib
+        res_mod = importlib.import_module("resource")
+        maxrss = float(res_mod.getrusage(res_mod.RUSAGE_SELF).ru_maxrss)
+        if maxrss > 0:
+            rss_mb = (maxrss / (1024.0 * 1024.0)) if sys.platform == "darwin" else (maxrss / 1024.0)
+            return rss_mb, 0.0
+    except Exception:
+        pass
+
+    return 0.0, 0.0
+
+
+def read_system_memory_info(*, prefer_psutil: bool = True) -> Optional[dict[str, float]]:
+    """Return {'used_mb', 'total_mb', 'percent'} using psutil or Linux /proc/meminfo."""
+    if prefer_psutil:
+        try:
+            import importlib
+            psutil_mod = importlib.import_module("psutil")
+            vm = psutil_mod.virtual_memory()
+            return {
+                "used_mb": vm.used / (1024.0 * 1024.0),
+                "total_mb": vm.total / (1024.0 * 1024.0),
+                "percent": float(vm.percent),
+            }
+        except Exception:
+            pass
+
+    try:
+        with open("/proc/meminfo", "r", encoding="utf-8") as fh:
+            return _parse_proc_meminfo(fh.read())
+    except OSError:
+        pass
+
+    return None
+
+
 class MemoryLeakDetector:
     """
     Periodically records process memory / thread / task snapshots and compares
@@ -405,15 +518,7 @@ class MemoryLeakDetector:
         self._history_size = history_size
 
     def _take_snapshot(self) -> _MemSnapshot:
-        rss_mb = vms_mb = 0.0
-        try:
-            import psutil
-            proc = psutil.Process(os.getpid())
-            mi   = proc.memory_info()
-            rss_mb = mi.rss / (1024 * 1024)
-            vms_mb = mi.vms / (1024 * 1024)
-        except Exception:
-            pass
+        rss_mb, vms_mb = read_process_memory_mb()
 
         try:
             task_count = len(asyncio.all_tasks())

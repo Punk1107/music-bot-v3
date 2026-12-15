@@ -224,8 +224,8 @@ _last_action_level: int = 0   # avoid log-storm on repeated ticks
 
 def _try_import_psutil():
     try:
-        import psutil
-        return psutil
+        import importlib
+        return importlib.import_module("psutil")
     except ImportError:
         return None
 
@@ -260,24 +260,30 @@ async def check_memory_pressure() -> dict:
     global _last_action_level
 
     psutil = _try_import_psutil()
-    if not psutil:
-        return {
-            "level": 0, "rss_mb": 0.0, "sys_ram_pct": 0.0,
-            "action": "psutil_unavailable", "freed": 0,
-        }
+    if psutil:
+        # ── Measure bot process RSS via psutil ───────────────────────────────
+        try:
+            proc    = psutil.Process(_os.getpid())
+            rss_mb  = proc.memory_info().rss / (1024 * 1024)
+        except Exception:
+            rss_mb = 0.0
 
-    # ── Measure bot process RSS ──────────────────────────────────────────────
-    try:
-        proc    = psutil.Process(_os.getpid())
-        rss_mb  = proc.memory_info().rss / (1024 * 1024)
-    except Exception:
-        rss_mb = 0.0
-
-    # ── System RAM (diagnostic only — NOT used for action decisions) ─────────
-    try:
-        sys_ram_pct = psutil.virtual_memory().percent
-    except Exception:
-        sys_ram_pct = 0.0
+        # ── System RAM (diagnostic only — NOT used for action decisions) ─────
+        try:
+            sys_ram_pct = psutil.virtual_memory().percent
+        except Exception:
+            sys_ram_pct = 0.0
+    else:
+        # Pure-stdlib fallback (/proc/self/status + /proc/meminfo on Linux/Docker)
+        from core.stability import read_process_memory_mb, read_system_memory_info
+        rss_mb, _ = read_process_memory_mb(prefer_psutil=False)
+        sys_info = read_system_memory_info(prefer_psutil=False)
+        sys_ram_pct = sys_info["percent"] if sys_info else 0.0
+        if rss_mb <= 0.0:
+            return {
+                "level": 0, "rss_mb": 0.0, "sys_ram_pct": sys_ram_pct,
+                "action": "psutil_unavailable", "freed": 0,
+            }
 
     light_mb, moderate_mb, aggressive_mb = _load_thresholds()
 

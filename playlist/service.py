@@ -17,7 +17,7 @@ class PlaylistService:
     def __init__(self, bot: "MusicBot") -> None:
         self.bot = bot
 
-    def build_playlist_list_embed(self, playlists: list[dict], user: discord.User) -> discord.Embed:
+    def build_playlist_list_embed(self, playlists: list[dict], user: discord.abc.User) -> discord.Embed:
         """Construct embed for viewing user and public guild playlists."""
         embed = discord.Embed(
             title=f"📁 Playlists — {user.display_name}",

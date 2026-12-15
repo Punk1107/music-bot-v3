@@ -4069,3 +4069,118 @@ class TestPhase5ServerAutomationAndGovernance:
         assert "fit" in _subcommand_names(cmds, "playlist")
         assert "trending" in _subcommand_names(cmds, "analytics")
         assert "denoise" in _subcommand_names(cmds, "dsp")
+
+    @pytest.mark.asyncio
+    async def test_botstats_without_psutil_and_audit_runtime_bugfixes(self, tmp_path, monkeypatch):
+        """Regression tests for /botstats without psutil, /proc fallback, /chapters auto-segment, and /playlist heal/fit."""
+        from datetime import datetime, timezone
+        from types import SimpleNamespace
+        from cogs.info import InfoCog
+        from chapters.cog import ChaptersCog
+        from playlist.cog import PlaylistCog
+        from core.circuit_breaker import BreakerState
+        from core.stability import _parse_proc_status_kb, _parse_proc_meminfo, read_process_memory_mb
+        import core.lru_cache as lru_mod
+
+        # 1. Pure-stdlib Linux /proc parsers work with zero third-party deps
+        rss_mb, vms_mb = _parse_proc_status_kb("Name:\tpython\nVmSize:\t524288 kB\nVmRSS:\t131072 kB\n")
+        assert rss_mb == pytest.approx(128.0) and vms_mb == pytest.approx(512.0)
+        meminfo = _parse_proc_meminfo("MemTotal:        1048576 kB\nMemFree:          102400 kB\nMemAvailable:     262144 kB\n")
+        assert meminfo is not None
+        assert meminfo["total_mb"] == pytest.approx(1024.0)
+        assert meminfo["used_mb"] == pytest.approx(768.0)
+        assert meminfo["percent"] == pytest.approx(75.0)
+
+        # 2. /botstats must NOT crash when psutil is missing (Docker/Render/MinNu)
+        real_import_module = __import__("importlib").import_module
+        def _block_psutil(name: str, *args: Any, **kwargs: Any):
+            if name == "psutil":
+                raise ModuleNotFoundError("No module named 'psutil'")
+            return real_import_module(name, *args, **kwargs)
+
+        monkeypatch.setattr("importlib.import_module", _block_psutil)
+        info_bot = MagicMock()
+        info_bot._players = {}
+        info_bot.guilds = [MagicMock()]
+        info_bot.start_time = datetime.now(timezone.utc)
+        info_bot.yt_breaker = MagicMock(state=BreakerState.CLOSED)
+        info_bot.sp_breaker = MagicMock(state=BreakerState.CLOSED)
+        info_cog = InfoCog(info_bot)
+        inter = MagicMock()
+        inter.guild_id = 100
+        inter.response.defer = AsyncMock()
+        inter.followup.send = AsyncMock()
+        await cast(Any, info_cog.botstats.callback)(info_cog, inter)
+        inter.followup.send.assert_awaited_once()
+        # read_process_memory_mb must never raise when psutil is blocked
+        rss_val, _ = read_process_memory_mb()
+        assert rss_val >= 0.0
+
+        # 3. check_memory_pressure falls back cleanly to stdlib RSS when psutil is unavailable
+        with patch.object(lru_mod, "_try_import_psutil", return_value=None), \
+             patch("core.stability.read_process_memory_mb", return_value=(128.0, 256.0)), \
+             patch("core.stability.read_system_memory_info", return_value={"used_mb": 512.0, "total_mb": 1024.0, "percent": 50.0}):
+            mp = await lru_mod.check_memory_pressure()
+            assert mp["rss_mb"] == pytest.approx(128.0)
+            assert mp["sys_ram_pct"] == pytest.approx(50.0)
+            assert mp["action"] == "none"
+
+        # 4. /chapters auto-segmentation builds valid Chapter(index, title, start_sec, end_sec, duration_sec)
+        ch_bot = MagicMock()
+        ch_player = GuildPlayer(100)
+        ch_player.now_playing = Track(title="Mix Tape", url="https://youtu.be/mix", duration=180)
+        ch_bot.get_player.return_value = ch_player
+        ch_bot.db = AsyncMock()
+        ch_bot.http_session = None
+        ch_bot.intelligence = MagicMock()
+        ch_bot.intelligence.profile_track = AsyncMock(
+            return_value=SimpleNamespace(
+                segments=[
+                    SimpleNamespace(label="Intro", start_sec=0.0, end_sec=30.0),
+                    SimpleNamespace(label="Drop", start_sec=30.0, end_sec=90.0),
+                ]
+            )
+        )
+        ch_cog = ChaptersCog(ch_bot)
+        ch_cog.detector.get_chapters = AsyncMock(return_value=[])
+        ch_inter = MagicMock()
+        ch_inter.guild_id = 100
+        ch_inter.response.defer = AsyncMock()
+        ch_inter.followup.send = AsyncMock()
+        with patch("chapters.cog.get_locale", AsyncMock(return_value="en")), \
+             patch("chapters.cog.get_dominant_color", AsyncMock(return_value=0x5865F2)):
+            await cast(Any, ch_cog.chapters.callback)(ch_cog, ch_inter, silence_detect=False)
+        ch_inter.followup.send.assert_awaited_once()
+        sent_embed = ch_inter.followup.send.call_args.kwargs.get("embed")
+        assert sent_embed is not None
+
+        # 5. /playlist heal & /playlist fit use load_playlist + replace_playlist_tracks cleanly
+        db = DatabaseManager(str(tmp_path / "pl_audit.db"), migration_mode="sqlite_fallback")
+        await db.initialise()
+        t_dead = Track(title="Broken Song", url="dead://404", duration=180)
+        t_good = Track(title="Healthy Song", url="https://youtu.be/ok1", duration=200)
+        assert await db.create_playlist(42, 100, "AuditMix", [t_dead, t_good]) is True
+
+        pl_bot = MagicMock()
+        pl_bot.db = db
+        pl_player = GuildPlayer(100)
+        pl_bot.get_player.return_value = pl_player
+        pl_bot.storage = None
+        pl_bot.sources_router = None
+        pl_bot.youtube = MagicMock()
+        pl_bot.youtube.search = AsyncMock(return_value=[Track(title="Broken Song", url="https://youtu.be/healed", duration=180)])
+        pl_cog = PlaylistCog(pl_bot)
+
+        pl_inter = MagicMock()
+        pl_inter.guild_id = 100
+        pl_inter.user = MagicMock(id=42, display_name="Tester")
+        pl_inter.response.defer = AsyncMock()
+        pl_inter.followup.send = AsyncMock()
+
+        await cast(Any, pl_cog.heal.callback)(pl_cog, pl_inter, name="AuditMix")
+        reloaded = await db.load_playlist(42, 100, "AuditMix", increment_play_count=False)
+        assert reloaded is not None and reloaded[0].url == "https://youtu.be/healed"
+
+        await cast(Any, pl_cog.fit.callback)(pl_cog, pl_inter, name="AuditMix", minutes=4)
+        assert len(pl_player) >= 1
+        await db.close()

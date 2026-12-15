@@ -40,8 +40,8 @@ logger = logging.getLogger(__name__)
 
 def _try_psutil():
     try:
-        import psutil
-        return psutil
+        import importlib
+        return importlib.import_module("psutil")
     except ImportError:
         return None
 
@@ -72,7 +72,11 @@ class HealthCog(commands.Cog, name="Health"):
 
     async def _check_dj(self, interaction: discord.Interaction) -> bool:
         try:
-            cfg = await self.bot.db.get_server_config(interaction.guild_id)
+            cfg = (
+                await self.bot.db.get_server_config(interaction.guild_id)
+                if interaction.guild_id is not None
+                else None
+            )
         except Exception:
             cfg = None
         user = interaction.user
@@ -105,9 +109,12 @@ class HealthCog(commands.Cog, name="Health"):
         )
 
         # ── Voice Connections ──────────────────────────────────────────────────
-        voice_guilds = [g for g in self.bot.guilds if g.voice_client and g.voice_client.is_connected()]
-        active_vc    = len(voice_guilds)
-        playing      = sum(1 for g in voice_guilds if g.voice_client.is_playing())
+        voice_clients = [
+            g.voice_client for g in self.bot.guilds
+            if g.voice_client is not None and getattr(g.voice_client, "is_connected", lambda: False)()
+        ]
+        active_vc    = len(voice_clients)
+        playing      = sum(1 for vc in voice_clients if getattr(vc, "is_playing", lambda: False)())
         embed.add_field(
             name   = "🎤  Voice",
             value  = f"**{active_vc}** connected  •  **{playing}** playing",
@@ -165,7 +172,14 @@ class HealthCog(commands.Cog, name="Health"):
                 inline = False,
             )
 
-        # ── Memory (psutil) ───────────────────────────────────────────────────
+        # ── Memory (psutil with stdlib /proc fallback) ────────────────────────
+        try:
+            import config as _cfg
+            _light = float(getattr(_cfg, "MEMORY_PRESSURE_MB_LIGHT", 400))
+            _agg   = float(getattr(_cfg, "MEMORY_PRESSURE_MB_AGGRESSIVE", 900))
+        except Exception:
+            _light, _agg = 400.0, 900.0
+
         if psutil:
             import os as _os
             vm          = psutil.virtual_memory()
@@ -176,12 +190,6 @@ class HealthCog(commands.Cog, name="Health"):
             try:
                 proc    = psutil.Process(_os.getpid())
                 rss_mb  = proc.memory_info().rss / (1024 * 1024)
-                try:
-                    import config as _cfg
-                    _light = float(getattr(_cfg, "MEMORY_PRESSURE_MB_LIGHT", 400))
-                    _agg   = float(getattr(_cfg, "MEMORY_PRESSURE_MB_AGGRESSIVE", 900))
-                except Exception:
-                    _light, _agg = 400.0, 900.0
                 bot_icon = "✅" if rss_mb < _light else ("⚠️" if rss_mb < _agg else "🔴")
                 bot_mem_str = f"{bot_icon} **{rss_mb:.0f} MiB** (bot process RSS)"
             except Exception:
@@ -197,7 +205,24 @@ class HealthCog(commands.Cog, name="Health"):
                 inline = False,
             )
         else:
-            embed.add_field(name="🧠  Memory", value="⚠️ psutil not installed", inline=True)
+            from core.stability import read_process_memory_mb, read_system_memory_info
+            rss_mb, _ = read_process_memory_mb(prefer_psutil=False)
+            sys_mem = read_system_memory_info(prefer_psutil=False)
+            if rss_mb > 0.0 or sys_mem:
+                lines_mem: list[str] = []
+                if rss_mb > 0.0:
+                    bot_icon = "✅" if rss_mb < _light else ("⚠️" if rss_mb < _agg else "🔴")
+                    lines_mem.append(f"{bot_icon} **{rss_mb:.0f} MiB** (bot process RSS)")
+                if sys_mem:
+                    sys_ram_pct = sys_mem["percent"]
+                    sys_icon = "✅" if sys_ram_pct < 70 else ("⚠️" if sys_ram_pct < 90 else "🔴")
+                    lines_mem.append(
+                        f"{sys_icon} System: **{sys_ram_pct:.1f}%** "
+                        f"({int(sys_mem['used_mb'])}MB / {int(sys_mem['total_mb'])}MB)"
+                    )
+                embed.add_field(name="🧠  Memory", value="\n".join(lines_mem), inline=False)
+            else:
+                embed.add_field(name="🧠  Memory", value="ℹ️ N/A (stdlib mode)", inline=True)
 
         # ── CPU ───────────────────────────────────────────────────────────────
         if psutil:
@@ -205,7 +230,15 @@ class HealthCog(commands.Cog, name="Health"):
             cpu_icon = "✅" if cpu_pct < 60 else ("⚠️" if cpu_pct < 85 else "🔴")
             embed.add_field(name="⚙️  CPU", value=f"{cpu_icon} **{cpu_pct:.1f}%**", inline=True)
         else:
-            embed.add_field(name="⚙️  CPU", value="⚠️ psutil not installed", inline=True)
+            cpu_str = "ℹ️ N/A (stdlib mode)"
+            try:
+                import os as _os
+                if hasattr(_os, "getloadavg"):
+                    l1, l5, _ = _os.getloadavg()
+                    cpu_str = f"✅ Load **{l1:.2f}** / {l5:.2f}"
+            except OSError:
+                pass
+            embed.add_field(name="⚙️  CPU", value=cpu_str, inline=True)
 
         # ── LRU Cache Stats ───────────────────────────────────────────────────
         try:

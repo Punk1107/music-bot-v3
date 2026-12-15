@@ -17,3 +17,13 @@ disable = [
     "R0902", "R0903", "R0911", "R0912", "R0913", "R0914", "R0915", "R0916", "R0917", "R1702",
     "W0212", "W0221", "W0613", "W0718"
 ]
+
+[tool.pyrefly]
+project-includes = ["**/*.py"]
+project-excludes = ["**/__pycache__", ".git", ".mypy_cache", ".pytest_cache", "logs", "data"]
+search-path = ["."]
+
+[tool.pyrefly.errors]
+unnecessary-type-conversion = false
+untyped-import = false
+missing-import = "warn"

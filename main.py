@@ -211,6 +211,7 @@ class MusicBot(commands.Bot):
         # ── Gen 6.0 Feature 1.2: Smart Voice Ducking Coordinator ─────────────
         self.voice_ducker: VoiceDucker = VoiceDucker(self)
         self.radio_watchdog: Optional[Any] = None
+        self.sources_router: Optional[Any] = None
 
         # ── Gen 6.0 Domain 6: Local Media Storage, Recorder & Archival Hub ───
         from storage import StorageHub
@@ -1098,7 +1099,7 @@ class MusicBot(commands.Bot):
 
         if not vc or not vc.is_connected():
             try:
-                vc = cast(discord.VoiceClient, await author_vc_ch.connect(timeout=10.0))
+                vc = await author_vc_ch.connect(timeout=10.0)
                 player.last_channel_id = author_vc_ch.id
                 player.text_channel    = message.channel
             except Exception as exc:
