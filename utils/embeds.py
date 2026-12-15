@@ -513,7 +513,7 @@ autoplay_embed = smart_autoplay_embed
 def stats_embed(
     guild_id:     int,
     user_stats:   Optional[dict],
-    user:         discord.User,
+    user:         discord.abc.User,
     history_rows: list[dict],
     color:        int = 0x5865F2,
 ) -> discord.Embed:

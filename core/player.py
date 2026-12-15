@@ -93,6 +93,7 @@ class GuildPlayer:
         self.loop_mode:  LoopMode          = LoopMode.OFF
         self.effects:    list[AudioEffect] = []
         self.volume:     float             = 1.0     # 0.0 – 2.0
+        self.custom_embed_theme: Optional[dict[str, Any]] = None
 
         # ── Self-healing ──────────────────────────────────────────────────────
         self.last_channel_id: Optional[int]          = None

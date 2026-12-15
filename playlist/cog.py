@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 import random
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
 import discord
 from discord import app_commands
@@ -216,7 +216,8 @@ class PlaylistCog(commands.Cog, name="Playlist"):
 
         locale = await get_locale(guild_id, self.bot.db)
         member = interaction.user
-        if not getattr(member, "voice", None) or not member.voice.channel:
+        member_voice: Any = getattr(member, "voice", None)
+        if not member_voice or not member_voice.channel:
             await interaction.followup.send(
                 embed=error_embed(t("title.not_in_voice", locale), t("error.not_in_voice", locale)),
                 ephemeral=True,
@@ -237,14 +238,15 @@ class PlaylistCog(commands.Cog, name="Playlist"):
             )
             return
 
-        channel = member.voice.channel
+        channel = member_voice.channel
         guild = interaction.guild
-        vc = guild.voice_client if guild else None
+        vc: Any = guild.voice_client if guild else None
         if not vc or not vc.is_connected():
             vc = await channel.connect(self_deaf=True)
         elif vc.channel and vc.channel != channel:
+            ch_name = getattr(vc.channel, "name", "voice")
             await interaction.followup.send(
-                embed=error_embed(t("title.wrong_channel", locale), t("error.wrong_channel", locale, channel=vc.channel.name)),
+                embed=error_embed(t("title.wrong_channel", locale), t("error.wrong_channel", locale, channel=ch_name)),
                 ephemeral=True,
             )
             return
@@ -260,8 +262,9 @@ class PlaylistCog(commands.Cog, name="Playlist"):
         player = self.bot.get_player(guild_id)
         player.intentional_disconnect = False
         player.is_radio_mode = False
-        if getattr(self.bot, "radio_watchdog", None):
-            self.bot.radio_watchdog.unregister(guild_id)
+        rw = getattr(self.bot, "radio_watchdog", None)
+        if rw:
+            rw.unregister(guild_id)
         user_limit = getattr(player, "per_user_limit", 0)
         if user_limit > 0:
             user_queued = player.user_track_count(interaction.user.id)
@@ -289,7 +292,7 @@ class PlaylistCog(commands.Cog, name="Playlist"):
 
         # Trigger playback if idle
         if was_empty or (not vc.is_playing() and not vc.is_paused()):
-            music_cog = self.bot.cogs.get("Music")
+            music_cog: Any = self.bot.cogs.get("Music")
             if music_cog:
                 self.bot.track_task(music_cog._play_next(guild_id))
         elif hasattr(self.bot, "update_clean_board"):
@@ -396,13 +399,25 @@ class PlaylistCog(commands.Cog, name="Playlist"):
     @app_commands.describe(name="Playlist name to heal")
     async def heal(self, interaction: discord.Interaction, name: str) -> None:
         await interaction.response.defer(ephemeral=True)
+        guild_id = interaction.guild_id
+        if not guild_id:
+            await interaction.followup.send(
+                embed=error_embed("Server Only", "This command can only be used in a server."),
+                ephemeral=True,
+            )
+            return
         from storage import StorageHub
         hub = getattr(self.bot, "storage", None)
         if not isinstance(hub, StorageHub):
             hub = StorageHub(self.bot)
             self.bot.storage = hub
 
-        tracks = await self.bot.db.get_playlist_tracks(interaction.user.id, interaction.guild_id, name)
+        tracks = await self.bot.db.load_playlist(
+            user_id=interaction.user.id,
+            guild_id=guild_id,
+            name=name,
+            increment_play_count=False,
+        )
         if not tracks:
             await interaction.followup.send(embed=error_embed("Not Found", f"Playlist `{name}` is empty or not found."), ephemeral=True)
             return
@@ -415,6 +430,8 @@ class PlaylistCog(commands.Cog, name="Playlist"):
                 if rep:
                     tracks[idx] = rep
                     healed += 1
+        if healed > 0 and hasattr(self.bot.db, "replace_playlist_tracks"):
+            await self.bot.db.replace_playlist_tracks(interaction.user.id, guild_id, name, tracks)
         await interaction.followup.send(
             embed=success_embed("🩺 Dead-Link Auto-Healer", f"Scanned `{len(tracks)}` track(s) in **{name}** — healed `{healed}` dead link(s)."),
             ephemeral=True,
@@ -445,11 +462,15 @@ class PlaylistCog(commands.Cog, name="Playlist"):
         if not query:
             await interaction.followup.send(embed=error_embed("Missing Query", "Provide a filename or `.cue` sheet name."), ephemeral=True)
             return
+        guild_id = interaction.guild_id
+        if not guild_id:
+            await interaction.followup.send(embed=error_embed("Server Only", "This command can only be used in a server."), ephemeral=True)
+            return
         tracks = hub.library.resolve_tracks(query)
         if not tracks:
             await interaction.followup.send(embed=error_embed("Not Found", f"No local media matched `{query}`."), ephemeral=True)
             return
-        player = self.bot.get_player(interaction.guild_id)
+        player = self.bot.get_player(guild_id)
         for tr in tracks:
             tr.requested_by_id = interaction.user.id
             tr.requested_by_name = interaction.user.display_name
@@ -463,18 +484,27 @@ class PlaylistCog(commands.Cog, name="Playlist"):
     @app_commands.describe(name="Saved playlist name", minutes="Target duration budget in minutes (e.g. 45 for Pomodoro)")
     async def fit(self, interaction: discord.Interaction, name: str, minutes: int) -> None:
         await interaction.response.defer(ephemeral=True)
+        guild_id = interaction.guild_id
+        if not guild_id:
+            await interaction.followup.send(embed=error_embed("Server Only", "This command can only be used in a server."), ephemeral=True)
+            return
         from core.math_engine import knapsack_time_budget_pack
-        tracks = await self.bot.db.get_playlist_tracks(interaction.user.id, interaction.guild_id, name)
+        tracks = await self.bot.db.load_playlist(
+            user_id=interaction.user.id,
+            guild_id=guild_id,
+            name=name,
+            increment_play_count=False,
+        )
         if not tracks:
             await interaction.followup.send(embed=error_embed("Not Found", f"Playlist `{name}` is empty or not found."), ephemeral=True)
             return
-        budget_sec = max(60, min(7200, int(minutes) * 60))
-        weighted = [(tr, int(tr.duration or 180), float(len(tracks) - i)) for i, tr in enumerate(tracks)]
+        budget_sec = max(60, min(7200, minutes * 60))
+        weighted = [(tr, tr.duration or 180, float(len(tracks) - i)) for i, tr in enumerate(tracks)]
         chosen, total_dur, _val = knapsack_time_budget_pack(weighted, budget_seconds=budget_sec, step_seconds=5)
         if not chosen:
             await interaction.followup.send(embed=error_embed("No Fit", f"No tracks fit within `{minutes} min`."), ephemeral=True)
             return
-        player = self.bot.get_player(interaction.guild_id)
+        player = self.bot.get_player(guild_id)
         for tr in chosen:
             tr.requested_by_id = interaction.user.id
             tr.requested_by_name = interaction.user.display_name

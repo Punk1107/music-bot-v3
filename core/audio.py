@@ -19,6 +19,25 @@ import shlex
 from typing import Any, Callable, Optional, Sequence
 
 from models.enums import AudioEffect, AudioQuality
+from dsp.filters import (
+    build_bass_exciter_complex_stage,
+    build_beatmatch_complex_stage,
+    build_binaural_complex_stage,
+    build_crossfeed_filter,
+    build_deesser_filter,
+    build_dehum_filter,
+    build_environment_filter,
+    build_eq10_filter,
+    build_formant_filter,
+    build_lofi_complex_stage,
+    build_loudness_contour_filter,
+    build_nightmode_filter,
+    build_rumble_filter,
+    build_sidechain_complex_stage,
+    build_surround_71_filter,
+    build_true_peak_filter,
+    estimate_dsp_gain_delta_db,
+)
 
 
 # -- FFmpeg effect filter strings ----------------------------------------------
@@ -203,24 +222,6 @@ class AudioEffectsProcessor:
 
         # 1.18: Linkwitz-Riley 4th-Order Subsonic Rumble Filter (24 dB/oct) — first in chain
         if dsp_state is not None and not compare_dry:
-            from dsp.filters import (
-                build_bass_exciter_complex_stage,
-                build_beatmatch_complex_stage,
-                build_binaural_complex_stage,
-                build_crossfeed_filter,
-                build_deesser_filter,
-                build_dehum_filter,
-                build_environment_filter,
-                build_eq10_filter,
-                build_formant_filter,
-                build_lofi_complex_stage,
-                build_loudness_contour_filter,
-                build_nightmode_filter,
-                build_rumble_filter,
-                build_sidechain_complex_stage,
-                build_surround_71_filter,
-                build_true_peak_filter,
-            )
             _add_linear(build_rumble_filter(dsp_state.rumble_filter, dsp_state.rumble_cutoff_hz))
             # 1.14: Mains Electrical Hum Notch Filter (50/60 Hz × 1..4, Q=35)
             _add_linear(build_dehum_filter(dsp_state.dehum))
@@ -324,7 +325,6 @@ class AudioEffectsProcessor:
                 _add_linear(build_true_peak_filter(dsp_state.true_peak_limiter))
         elif dsp_state is not None:
             # 1.19: Loudness-Matched Instant A/B Compare (DRY bypass + ΔG_RMS auto-makeup gain)
-            from dsp.filters import estimate_dsp_gain_delta_db
             if dsp_state.last_dry_rms_db is not None and dsp_state.last_wet_rms_db is not None:
                 makeup_db = float(dsp_state.compare_makeup_db)
             else:

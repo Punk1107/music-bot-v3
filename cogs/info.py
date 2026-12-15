@@ -33,6 +33,11 @@ class InfoCog(commands.Cog, name="Info"):
         interaction: discord.Interaction,
         user: discord.User | None = None,
     ) -> None:
+        if interaction.guild_id is None:
+            await interaction.response.send_message(
+                "This command can only be used in a server.", ephemeral=True
+            )
+            return
         await interaction.response.defer()
         target = user or interaction.user
         rows   = await self.bot.db.get_history(
@@ -72,6 +77,11 @@ class InfoCog(commands.Cog, name="Info"):
         interaction: discord.Interaction,
         user: discord.User | None = None,
     ) -> None:
+        if interaction.guild_id is None:
+            await interaction.response.send_message(
+                "This command can only be used in a server.", ephemeral=True
+            )
+            return
         await interaction.response.defer()
         target = user or interaction.user
         user_stats = await self.bot.db.get_user_stats(interaction.guild_id, target.id)
@@ -81,14 +91,13 @@ class InfoCog(commands.Cog, name="Info"):
 
     @app_commands.command(name="botstats", description="Show bot performance metrics")
     async def botstats(self, interaction: discord.Interaction) -> None:
-        await interaction.response.defer(ephemeral=True)
+        await interaction.response.defer(ephemeral=False)
         active_players = sum(
             1 for p in list(self.bot._players.values()) if p.now_playing is not None
         )
         guild_count = len(self.bot.guilds)
         uptime_str  = format_uptime(self.bot.start_time)
 
-        from core.circuit_breaker import BreakerState
         yt_state = self.bot.yt_breaker.state.value
         sp_state = self.bot.sp_breaker.state.value
 
@@ -99,15 +108,12 @@ class InfoCog(commands.Cog, name="Info"):
         embed.add_field(name="⚡ YT Circuit",     value=yt_state,           inline=True)
         embed.add_field(name="⚡ Spotify Circuit",value=sp_state,           inline=True)
 
-        import psutil
-        try:
-            process = psutil.Process()
-            mem_mb  = process.memory_info().rss / 1024 / 1024
+        from core.stability import read_process_memory_mb
+        mem_mb, _ = read_process_memory_mb()
+        if mem_mb > 0.0:
             embed.add_field(name="💾 Memory", value=f"{mem_mb:.1f} MB", inline=True)
-        except Exception:
-            pass
 
-        embed.set_footer(text=f"discord.py {discord.__version__} · Music Bot Gen 4.0")
+        embed.set_footer(text=f"discord.py {discord.__version__} · Music Bot V3")
         await interaction.followup.send(embed=embed, ephemeral=False)
 
     @app_commands.command(
@@ -137,7 +143,7 @@ class InfoCog(commands.Cog, name="Info"):
         await interaction.response.defer(ephemeral=False)
         embed = build_help_embed(category)
         view  = HelpNavigationSelectView(current_category=category)
-        msg   = await interaction.followup.send(embed=embed, view=view, ephemeral=False)
+        msg   = await interaction.followup.send(embed=embed, view=view, ephemeral=False, wait=True)
         view.message = msg
 
 
@@ -438,7 +444,7 @@ class HelpNavigationSelectView(discord.ui.View):
     async def on_timeout(self) -> None:
         for child in self.children:
             if hasattr(child, "disabled"):
-                child.disabled = True
+                setattr(child, "disabled", True)
         if self.message:
             try:
                 await self.message.edit(view=self)

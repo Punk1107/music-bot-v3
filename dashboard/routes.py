@@ -17,7 +17,7 @@ import math
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from aiohttp import web
+from aiohttp import BodyPartReader, web
 
 import config
 from dashboard.templates import render_dashboard_html
@@ -162,6 +162,8 @@ class DashboardRouter:
         if pos_raw is None:
             pos_raw = request.rel_url.query.get("position", request.rel_url.query.get("seconds"))
         try:
+            if pos_raw is None:
+                raise ValueError("Missing position")
             pos_flt = float(pos_raw)
             if math.isnan(pos_flt) or math.isinf(pos_flt):
                 raise ValueError("Position must be a finite number")
@@ -411,7 +413,7 @@ class DashboardRouter:
             reader = await request.multipart()
             field = await reader.next()
             while field is not None:
-                if field.filename:
+                if isinstance(field, BodyPartReader) and field.filename:
                     filename = field.filename
                     while True:
                         chunk = await field.read_chunk(65536)

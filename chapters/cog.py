@@ -79,9 +79,16 @@ class ChaptersCog(commands.Cog, name="Chapters"):
         silence_detect: bool = False,
     ) -> None:
         await interaction.response.defer(thinking=True)
+        guild_id = interaction.guild_id
+        if guild_id is None:
+            await interaction.followup.send(
+                embed=error_embed("Server Only", "This command can only be used in a server."),
+                ephemeral=True,
+            )
+            return
 
-        locale = await get_locale(interaction.guild_id, self.bot.db)
-        player = self.bot.get_player(interaction.guild_id)
+        locale = await get_locale(guild_id, self.bot.db)
+        player = self.bot.get_player(guild_id)
 
         if not player.now_playing:
             await interaction.followup.send(
@@ -99,7 +106,7 @@ class ChaptersCog(commands.Cog, name="Chapters"):
             if prof is None and intel is not None:
                 prof = await intel.profile_track(track, duration_sec=min(60, track.duration or 60))
             if prof and prof.drop_timestamp is not None:
-                ok = await self.bot.seek.seek_to(interaction.guild_id, int(round(prof.drop_timestamp)))
+                ok = await self.bot.seek.seek_to(guild_id, round(prof.drop_timestamp))
                 if ok:
                     await interaction.followup.send(
                         embed=info_embed(
@@ -150,11 +157,13 @@ class ChaptersCog(commands.Cog, name="Chapters"):
             if prof and prof.segments:
                 chapters = [
                     Chapter(
+                        index=idx,
                         title=f"🤖 {seg.label} (Auto)",
-                        start_time=seg.start_sec,
-                        end_time=seg.end_sec,
+                        start_sec=float(seg.start_sec),
+                        end_sec=float(seg.end_sec),
+                        duration_sec=max(0.0, float(seg.end_sec) - float(seg.start_sec)),
                     )
-                    for seg in prof.segments
+                    for idx, seg in enumerate(prof.segments, start=1)
                 ]
 
         if not chapters:
@@ -175,7 +184,7 @@ class ChaptersCog(commands.Cog, name="Chapters"):
         )
         view = ChapterDropdownView(
             bot      = self.bot,
-            guild_id = interaction.guild_id,
+            guild_id = guild_id,
             chapters = chapters,
         )
         await interaction.followup.send(embed=embed, view=view)
@@ -212,15 +221,19 @@ class ChaptersCog(commands.Cog, name="Chapters"):
             return False
 
         guild = interaction.guild
+        guild_id = interaction.guild_id
+        if guild_id is None:
+            return False
         vc = guild.voice_client if guild else None
         if vc and vc.channel != member.voice.channel:
+            ch_name = getattr(vc.channel, "name", "voice")
             await interaction.followup.send(
-                embed=error_embed("Wrong Channel", t("error.wrong_channel", locale, channel=vc.channel.name)),
+                embed=error_embed("Wrong Channel", t("error.wrong_channel", locale, channel=ch_name)),
                 ephemeral=True,
             )
             return False
 
-        cfg = await self.bot.db.get_server_config(interaction.guild_id)
+        cfg = await self.bot.db.get_server_config(guild_id)
         if not cfg.dj_role_id:
             return True
         if member.guild_permissions.administrator:
@@ -236,13 +249,20 @@ class ChaptersCog(commands.Cog, name="Chapters"):
 
     async def _do_jump(self, interaction: discord.Interaction, timestamp: str) -> None:
         await interaction.response.defer(ephemeral=True, thinking=True)
+        guild_id = interaction.guild_id
+        if guild_id is None:
+            await interaction.followup.send(
+                embed=error_embed("Server Only", "This command can only be used in a server."),
+                ephemeral=True,
+            )
+            return
 
-        locale = await get_locale(interaction.guild_id, self.bot.db)
+        locale = await get_locale(guild_id, self.bot.db)
 
         if not await self._check_permissions(interaction, locale):
             return
 
-        player = self.bot.get_player(interaction.guild_id)
+        player = self.bot.get_player(guild_id)
 
         if not player.now_playing:
             await interaction.followup.send(
@@ -288,7 +308,7 @@ class ChaptersCog(commands.Cog, name="Chapters"):
             duration_sec = max(0.0, float(track.duration) - target_sec),
         )
 
-        success = await seek_to_chapter(self.bot, interaction.guild_id, dummy_chapter)
+        success = await seek_to_chapter(self.bot, guild_id, dummy_chapter)
 
         if success:
             embed = discord.Embed(
