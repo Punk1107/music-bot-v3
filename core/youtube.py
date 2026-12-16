@@ -22,7 +22,7 @@ import logging
 import re
 import time
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 from urllib.parse import parse_qsl, urlencode, urlparse, urlsplit, urlunsplit
 
 import yt_dlp
@@ -108,13 +108,18 @@ _SAFE_AUDIO_FORMAT: str = (
 )
 
 # Resolve cookies first so we pick compatible YouTube player clients.
-# Avoid 'android_vr' as primary because googlevideo.com frequently returns
-# HTTP 403 Forbidden on direct FFmpeg requests for ANDROID_VR signed URLs.
+# Avoid 'default' (which expands to 'android_vr' / 'visionos' in yt-dlp 2026+)
+# because googlevideo.com frequently returns HTTP 403 Forbidden on direct FFmpeg
+# requests for ANDROID_VR / VISIONOS signed URLs.
 _resolved_cookie = resolve_cookie_file()
 _DEFAULT_CLIENTS = (
-    ["tv", "web_safari", "mweb", "default"]
+    ["tv", "web_safari", "mweb", "web"]
     if _resolved_cookie
-    else ["web_safari", "tv", "default"]
+    else ["web_safari", "tv_simply", "tv", "web"]
+)
+_BLOCKED_FFMPEG_CLIENT_TOKENS: tuple[str, ...] = (
+    "c=ANDROID_VR",
+    "c=VISIONOS",
 )
 
 _SHOW_YTDL_WARNINGS: bool = getattr(config, "FFMPEG_LOG_ERRORS", False)
@@ -247,12 +252,13 @@ class YouTubeExtractor:
         return url
 
     @staticmethod
-    def _run_ytdl(opts: dict, query: str) -> dict | None:
-        with yt_dlp.YoutubeDL(opts) as ydl:
+    def _run_ytdl(opts: dict[str, Any], query: str) -> dict[str, Any] | None:
+        ydl_cls: Any = yt_dlp.YoutubeDL
+        with ydl_cls(opts) as ydl:
             try:
-                info = ydl.extract_info(query, download=False)
+                info: Any = ydl.extract_info(query, download=False)
                 if info is not None:
-                    return info
+                    return dict(info) if isinstance(info, dict) else info
             except Exception as exc:
                 err_text = str(exc)
                 if "Requested format is not available" not in err_text and not _is_transient_yt_error(exc):
@@ -264,19 +270,19 @@ class YouTubeExtractor:
         if opts.get("extract_flat"):
             return None
 
-        fb_opts = {
+        fb_opts: dict[str, Any] = {
             **opts,
             "format": "bestaudio*/best/best",
             "ignoreerrors": False,
             "retries": 1,
             "socket_timeout": 8,
         }
-        # If cookies were set and primary failed, try cookie-less web_safari/tv_simply/ios
+        # If cookies were set and primary failed, try cookie-less web_safari/tv_simply/web
         if "cookiefile" in fb_opts:
             fb_opts.pop("cookiefile", None)
-            fb_clients = ["web_safari", "tv_simply", "ios"]
+            fb_clients = ["web_safari", "tv_simply", "web"]
         else:
-            fb_clients = ["ios", "tv_simply", "web"]
+            fb_clients = ["tv_simply", "web_safari", "web"]
 
         yt_args = {**copy.deepcopy(opts.get("extractor_args", {})), "youtube": {"player_client": fb_clients}}
         if config.YTDL_PO_TOKEN:
@@ -284,8 +290,9 @@ class YouTubeExtractor:
         fb_opts["extractor_args"] = yt_args
 
         try:
-            with yt_dlp.YoutubeDL(fb_opts) as ydl_fb:
-                return ydl_fb.extract_info(query, download=False)
+            with ydl_cls(fb_opts) as ydl_fb:
+                fb_info: Any = ydl_fb.extract_info(query, download=False)
+                return dict(fb_info) if isinstance(fb_info, dict) else fb_info
         except Exception as fb_exc:
             logger.warning("yt-dlp fallback failed for %r: %s", query[:60], fb_exc)
             if not opts.get("ignoreerrors") or _is_transient_yt_error(fb_exc):
@@ -361,6 +368,7 @@ class YouTubeExtractor:
         title = entry.get("title")
         raw_url = entry.get("webpage_url") or entry.get("url")
         video_id = entry.get("id")
+        url: Optional[str]
         if raw_url and not raw_url.startswith(("http://", "https://")):
             url = f"https://www.youtube.com/watch?v={raw_url}"
         else:
@@ -415,18 +423,46 @@ class YouTubeExtractor:
                 and f.get("ext") != "mhtml"
                 and not cls._is_webpage_url(f["url"])
             ]
-            # Prefer pure audio-only streams (vcodec is none), and deprioritize
-            # c=ANDROID_VR URLs which often return HTTP 403 when fetched by FFmpeg.
-            audio_only = [
+            # 1. Exclude ANDROID_VR / VISIONOS signed URLs which routinely return
+            # HTTP 403 Forbidden on direct FFmpeg requests from server/datacenter IPs.
+            non_blocked = [
                 f for f in audio_formats
+                if not any(tok in f.get("url", "") for tok in _BLOCKED_FFMPEG_CLIENT_TOKENS)
+            ]
+            pool = non_blocked or audio_formats
+
+            # 2. Prefer original audio over YouTube AI auto-dubbed tracks (acont=dubbed-auto)
+            non_dubbed = [
+                f for f in pool
+                if "dubbed-auto" not in f.get("url", "").lower()
+                and "dubbed" not in str(f.get("format_note") or "").lower()
+            ]
+            if non_dubbed:
+                pool = non_dubbed
+
+            # 3. Prefer pure audio-only streams (vcodec is none)
+            audio_only = [
+                f for f in pool
                 if f.get("vcodec") in (None, "none")
             ]
-            candidates = audio_only or audio_formats
-            non_vr = [f for f in candidates if "c=ANDROID_VR" not in f.get("url", "")]
-            if non_vr:
-                candidates = non_vr
+            candidates = audio_only or pool
+
+            def _format_score(fmt: dict) -> tuple[int, float]:
+                u = fmt.get("url", "")
+                proto = str(fmt.get("protocol") or "").lower()
+                if "googlevideo.com" not in u:
+                    client_rank = 2
+                elif proto in ("m3u8", "m3u8_native") or "c=TVHTML5" in u or "c=WEB_SAFARI" in u:
+                    client_rank = 2
+                elif "c=IOS" in u or "c=ANDROID" in u:
+                    client_rank = 0
+                else:
+                    client_rank = 1
+                bitrate = float(fmt.get("abr") or fmt.get("tbr") or 0)
+                return (client_rank, bitrate)
+
             if candidates:
-                best = max(candidates, key=lambda f: (f.get("abr") or f.get("tbr") or 0))
+                best = max(candidates, key=_format_score)
                 stream = best.get("url")
                 if stream:
                     headers = best.get("http_headers") if isinstance(best.get("http_headers"), dict) else top_headers
@@ -682,6 +718,7 @@ class YouTubeExtractor:
                 continue
             video_id  = entry.get("id", "")
             raw_url   = entry.get("url") or entry.get("webpage_url")
+            video_url: Optional[str]
             if raw_url and not raw_url.startswith(("http://", "https://")):
                 video_url = f"https://www.youtube.com/watch?v={raw_url}"
             else:

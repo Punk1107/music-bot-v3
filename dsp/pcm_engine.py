@@ -249,12 +249,15 @@ class PCMChunkAnalyzer:
         sample_rate: int = 8000,
         start_offset: int = 15,
         timeout: float = 5.0,
+        http_headers: Optional[dict] = None,
     ) -> bytes:
+        from core.audio import build_ffmpeg_header_args
         cmd = [
             "ffmpeg",
             "-hide_banner",
             "-loglevel", "error",
             "-nostdin",
+            *build_ffmpeg_header_args(http_headers, quote=False),
             "-ss", str(max(0, start_offset)),
             "-t", str(max(4, duration_sec)),
             "-i", stream_url,
