@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
 import discord
 from discord import app_commands
@@ -53,7 +53,10 @@ class PlaybackCog(commands.Cog, name="Playback"):
         return True
 
     async def _check_dj(self, interaction: discord.Interaction) -> bool:
-        cfg = await self.bot.db.get_server_config(interaction.guild_id)
+        guild_id = interaction.guild_id
+        if guild_id is None:
+            return False
+        cfg = await self.bot.db.get_server_config(guild_id)
         if not cfg.dj_role_id:
             return True
         member = interaction.user
@@ -81,7 +84,7 @@ class PlaybackCog(commands.Cog, name="Playback"):
             guild = self.bot.get_guild(guild_id)
             if not guild:
                 return
-            vc = guild.voice_client
+            vc: Any = guild.voice_client
             if vc and (vc.is_playing() or vc.is_paused()):
                 vc.stop()
 
@@ -98,16 +101,17 @@ class PlaybackCog(commands.Cog, name="Playback"):
     ])
     async def speed(self, interaction: discord.Interaction, rate: float) -> None:
         await interaction.response.defer(ephemeral=True)
-        if not await self._check_dj(interaction):
+        guild_id = interaction.guild_id
+        if guild_id is None or not await self._check_dj(interaction):
             return
 
-        locale = await get_locale(interaction.guild_id, self.bot.db)
-        player = self.bot.get_player(interaction.guild_id)
+        locale = await get_locale(guild_id, self.bot.db)
+        player = self.bot.get_player(guild_id)
         old    = player.playback_speed
         player.playback_speed = rate
 
         if abs(rate - old) > 0.001:
-            self._restart_audio(interaction.guild_id)
+            self._restart_audio(guild_id)
 
         emoji = "🐢" if rate < 1.0 else ("🚀" if rate > 1.0 else "▶️")
         embed = discord.Embed(
@@ -135,16 +139,17 @@ class PlaybackCog(commands.Cog, name="Playback"):
     ])
     async def pitch(self, interaction: discord.Interaction, semitones: int) -> None:
         await interaction.response.defer(ephemeral=True)
-        if not await self._check_dj(interaction):
+        guild_id = interaction.guild_id
+        if guild_id is None or not await self._check_dj(interaction):
             return
 
-        locale = await get_locale(interaction.guild_id, self.bot.db)
-        player = self.bot.get_player(interaction.guild_id)
+        locale = await get_locale(guild_id, self.bot.db)
+        player = self.bot.get_player(guild_id)
         old    = player.pitch_semitones
         player.pitch_semitones = semitones
 
         if semitones != old:
-            self._restart_audio(interaction.guild_id)
+            self._restart_audio(guild_id)
 
         emoji = "🎵" if semitones == 0 else ("🔼" if semitones > 0 else "🔽")
         embed = discord.Embed(
@@ -169,11 +174,12 @@ class PlaybackCog(commands.Cog, name="Playback"):
     ])
     async def crossfade(self, interaction: discord.Interaction, seconds: int) -> None:
         await interaction.response.defer(ephemeral=True)
-        if not await self._check_dj(interaction):
+        guild_id = interaction.guild_id
+        if guild_id is None or not await self._check_dj(interaction):
             return
 
-        locale = await get_locale(interaction.guild_id, self.bot.db)
-        player = self.bot.get_player(interaction.guild_id)
+        locale = await get_locale(guild_id, self.bot.db)
+        player = self.bot.get_player(guild_id)
         player.crossfade_seconds = seconds
 
         if seconds == 0:
@@ -198,16 +204,17 @@ class PlaybackCog(commands.Cog, name="Playback"):
     @app_commands.command(name="silencetrim", description="Toggle automatic silence removal from track intro/outro")
     async def silencetrim(self, interaction: discord.Interaction) -> None:
         await interaction.response.defer(ephemeral=True)
-        if not await self._check_dj(interaction):
+        guild_id = interaction.guild_id
+        if guild_id is None or not await self._check_dj(interaction):
             return
 
-        player = self.bot.get_player(interaction.guild_id)
+        player = self.bot.get_player(guild_id)
         player.silence_trim = not player.silence_trim
         state = player.silence_trim
 
-        self._restart_audio(interaction.guild_id)
+        self._restart_audio(guild_id)
 
-        locale = get_locale_sync(interaction.guild_id)
+        locale = get_locale_sync(guild_id)
         desc = t("playback.silence_trim_enabled", locale) if state else t("playback.silence_trim_disabled", locale)
         embed = discord.Embed(
             title       = t("playback.silence_trim_title", locale),
@@ -221,16 +228,17 @@ class PlaybackCog(commands.Cog, name="Playback"):
     @app_commands.command(name="replaygain", description="Toggle loudness normalization across all tracks (dynaudnorm)")
     async def replaygain(self, interaction: discord.Interaction) -> None:
         await interaction.response.defer(ephemeral=True)
-        if not await self._check_dj(interaction):
+        guild_id = interaction.guild_id
+        if guild_id is None or not await self._check_dj(interaction):
             return
 
-        player = self.bot.get_player(interaction.guild_id)
+        player = self.bot.get_player(guild_id)
         player.replay_gain = not player.replay_gain
         state = player.replay_gain
 
-        self._restart_audio(interaction.guild_id)
+        self._restart_audio(guild_id)
 
-        locale = get_locale_sync(interaction.guild_id)
+        locale = get_locale_sync(guild_id)
         desc = t("playback.replay_gain_enabled", locale) if state else t("playback.replay_gain_disabled", locale)
         embed = discord.Embed(
             title       = t("playback.replay_gain_title", locale),
@@ -245,11 +253,12 @@ class PlaybackCog(commands.Cog, name="Playback"):
     @app_commands.describe(enabled="Enable or disable gapless transition (leave blank to toggle)")
     async def gapless(self, interaction: discord.Interaction, enabled: Optional[bool] = None) -> None:
         await interaction.response.defer(ephemeral=True)
-        if not await self._check_dj(interaction):
+        guild_id = interaction.guild_id
+        if guild_id is None or not await self._check_dj(interaction):
             return
 
-        locale = await get_locale(interaction.guild_id, self.bot.db)
-        player = self.bot.get_player(interaction.guild_id)
+        locale = await get_locale(guild_id, self.bot.db)
+        player = self.bot.get_player(guild_id)
 
         if enabled is None:
             player.gapless = not player.gapless
@@ -273,11 +282,12 @@ class PlaybackCog(commands.Cog, name="Playback"):
     @app_commands.describe(enabled="Enable or disable synthetic chimes (leave blank to toggle)")
     async def chimes(self, interaction: discord.Interaction, enabled: Optional[bool] = None) -> None:
         await interaction.response.defer(ephemeral=True)
-        if not await self._check_dj(interaction):
+        guild_id = interaction.guild_id
+        if guild_id is None or not await self._check_dj(interaction):
             return
 
-        locale = await get_locale(interaction.guild_id, self.bot.db)
-        player = self.bot.get_player(interaction.guild_id)
+        locale = await get_locale(guild_id, self.bot.db)
+        player = self.bot.get_player(guild_id)
 
         if enabled is None:
             player.chimes_enabled = not player.chimes_enabled
@@ -351,23 +361,48 @@ class PlaybackCog(commands.Cog, name="Playback"):
         with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as tmp:
             tmp_path = tmp.name
 
+        from core.audio import build_ffmpeg_header_args
+
         discord_file = None
         try:
-            cmd = [
-                "ffmpeg", "-nostdin", "-y",
-                "-ss", str(start_sec),
-                "-i", stream_url,
-                "-t", str(clamped_dur),
-                "-vn", "-acodec", "libmp3lame", "-b:a", "192k",
-                tmp_path,
-            ]
-            loop = asyncio.get_event_loop()
-            await loop.run_in_executor(
-                None,
-                lambda: subprocess.run(
-                    cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30
-                ),
-            )
+            def _run_clip_ffmpeg(url_in: str, hdrs: Optional[dict]) -> int:
+                cmd = [
+                    "ffmpeg", "-nostdin", "-y",
+                    "-reconnect", "1",
+                    "-reconnect_streamed", "1",
+                    "-reconnect_delay_max", "3",
+                    "-reconnect_on_network_error", "1",
+                    "-reconnect_on_http_error", "4xx,5xx",
+                    *build_ffmpeg_header_args(hdrs, quote=False),
+                    "-ss", str(start_sec),
+                    "-i", url_in,
+                    "-t", str(clamped_dur),
+                    "-vn", "-acodec", "libmp3lame", "-b:a", "192k",
+                    tmp_path,
+                ]
+                proc = subprocess.run(
+                    cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30, check=False
+                )
+                return proc.returncode
+
+            loop = asyncio.get_running_loop()
+            rc = await loop.run_in_executor(None, _run_clip_ffmpeg, stream_url, getattr(track, "http_headers", None))
+
+            # Auto-retry once with a freshly re-extracted URL if YouTube returned 403/expired
+            if rc != 0 or not (os.path.exists(tmp_path) and os.path.getsize(tmp_path) > 0):
+                track.stream_url_cache = None
+                track.stream_url_expires = None
+                fresh_url = None
+                try:
+                    sources_cog = self.bot.cogs.get("Sources") if hasattr(self.bot, "cogs") else None
+                    if sources_cog and hasattr(sources_cog, "router") and sources_cog.router.is_supported(track.url):
+                        fresh_url = await sources_cog.router.get_stream_url(track.url)
+                    else:
+                        fresh_url = await self.bot.youtube.get_stream_url(track.url, track)
+                except Exception as retry_exc:
+                    logger.debug("Clip fresh URL retry failed: %s", retry_exc)
+                if fresh_url:
+                    await loop.run_in_executor(None, _run_clip_ffmpeg, fresh_url, getattr(track, "http_headers", None))
 
             if os.path.exists(tmp_path) and os.path.getsize(tmp_path) > 0:
                 safe_title = "".join(c for c in track.title if c.isalnum() or c in (" ", "_", "-")).rstrip()[:30]
@@ -405,7 +440,10 @@ class PlaybackCog(commands.Cog, name="Playback"):
     @app_commands.command(name="playbackinfo", description="Show current playback enhancement settings")
     async def playbackinfo(self, interaction: discord.Interaction) -> None:
         await interaction.response.defer(ephemeral=True)
-        player = self.bot.get_player(interaction.guild_id)
+        guild_id = interaction.guild_id
+        if guild_id is None:
+            return
+        player = self.bot.get_player(guild_id)
 
         def toggle_str(val: bool) -> str:
             return "✅ Enabled" if val else "❌ Disabled"

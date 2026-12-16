@@ -3075,6 +3075,49 @@ class TestPhase5ServerAutomationAndGovernance:
             "https://www.youtube.com/watch?v=MQPwviy8V-4&list=RD123&index=2&si=abc"
         ) == "https://www.youtube.com/watch?v=MQPwviy8V-4"
 
+        # 9. Exclude c=VISIONOS & c=ANDROID_VR and deprioritize dubbed-auto in favor of TVHTML5 / HLS original
+        assert "default" not in yt_mod._DEFAULT_CLIENTS
+        assert "visionos" not in yt_mod._DEFAULT_CLIENTS
+        assert "android_vr" not in yt_mod._DEFAULT_CLIENTS
+        visionos_entry = {
+            "id": "vis12345678",
+            "title": "Clip Test",
+            "webpage_url": "https://www.youtube.com/watch?v=vis12345678",
+            "formats": [
+                {
+                    "url": "https://rr2---sn.googlevideo.com/videoplayback?itag=251&xtags=acont%3Ddubbed-auto%3Alang%3Den-US&c=VISIONOS",
+                    "acodec": "opus",
+                    "vcodec": "none",
+                    "abr": 160,
+                    "protocol": "https",
+                },
+                {
+                    "url": "https://rr2---sn.googlevideo.com/videoplayback?itag=251&xtags=acont%3Ddubbed-auto%3Alang%3Den-US&c=TVHTML5",
+                    "acodec": "opus",
+                    "vcodec": "none",
+                    "abr": 140,
+                    "protocol": "https",
+                },
+                {
+                    "url": "https://rr2---sn.googlevideo.com/videoplayback?itag=140&c=TVHTML5",
+                    "acodec": "mp4a.40.2",
+                    "vcodec": "none",
+                    "abr": 128,
+                    "protocol": "https",
+                },
+            ],
+        }
+        chosen_url, _ = yt_mod.YouTubeExtractor._extract_stream_info(visionos_entry)
+        assert chosen_url is not None
+        assert "c=VISIONOS" not in chosen_url
+        assert "dubbed-auto" not in chosen_url
+        assert "c=TVHTML5" in chosen_url
+
+        from core.audio import build_ffmpeg_header_args
+        raw_hdr_args = build_ffmpeg_header_args({"User-Agent": "Mozilla/5.0 Test", "Referer": "https://www.youtube.com/"}, quote=False)
+        assert raw_hdr_args[0] == "-user_agent" and raw_hdr_args[1] == "Mozilla/5.0 Test"
+        assert raw_hdr_args[2] == "-headers" and "Referer: https://www.youtube.com/\r\n" in raw_hdr_args[3]
+
         # 9. _run_ytdl re-raises transient YT errors even when ignoreerrors=True so _extract auto-retries
         transient_calls = {"n": 0}
         class _TransientYDL:
