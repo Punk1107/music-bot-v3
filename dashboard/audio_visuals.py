@@ -102,6 +102,7 @@ def extract_waveform_peaks_sync(
     bins: int = 128,
     duration_hint: float = 0.0,
     timeout: float = 6.0,
+    http_headers: Optional[dict] = None,
 ) -> list[float]:
     """
     Extract a 128-bin normalized peak energy array via FFmpeg `astats`.
@@ -120,11 +121,16 @@ def extract_waveform_peaks_sync(
         return peaks
 
     # Scan at most 45s at 8kHz mono for fast, low-CPU extraction
+    from core.audio import build_ffmpeg_header_args
     scan_secs = min(45.0, max(10.0, float(duration_hint) if duration_hint > 0 else 30.0))
     cmd = [
         "ffmpeg",
         "-hide_banner",
         "-nostats",
+        "-reconnect", "1",
+        "-reconnect_streamed", "1",
+        "-reconnect_on_http_error", "4xx,5xx",
+        *build_ffmpeg_header_args(http_headers, quote=False),
         "-t", f"{scan_secs:.1f}",
         "-i", stream_url,
         "-vn",
@@ -183,6 +189,7 @@ async def extract_waveform_peaks(
     bins: int = 128,
     duration_hint: float = 0.0,
     timeout: float = 6.0,
+    http_headers: Optional[dict] = None,
 ) -> list[float]:
     """Async wrapper running FFmpeg waveform extraction off the event loop."""
     cache_key = f"{stream_url}|{bins}"
@@ -190,7 +197,7 @@ async def extract_waveform_peaks(
     if cached is not None:
         return cached
     return await asyncio.to_thread(
-        extract_waveform_peaks_sync, stream_url, bins, duration_hint, timeout
+        extract_waveform_peaks_sync, stream_url, bins, duration_hint, timeout, http_headers
     )
 
 

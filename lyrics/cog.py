@@ -159,7 +159,7 @@ class LyricsPaginatorView(discord.ui.View):
     async def on_timeout(self) -> None:
         """Disable all buttons when the view expires."""
         for child in self.children:
-            child.disabled = True
+            setattr(child, "disabled", True)
 
 
 # ── Lyrics Cog ──────────────────────────────────────────────────────────────
@@ -170,6 +170,19 @@ class LyricsCog(commands.Cog, name="Lyrics"):
     def __init__(self, bot: "MusicBot") -> None:
         self.bot     = bot
         self.service = LyricsService()
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.guild_id is None:
+            if not interaction.response.is_done():
+                await interaction.response.send_message(
+                    "❌ This command can only be used in a server.", ephemeral=True
+                )
+            else:
+                await interaction.followup.send(
+                    "❌ This command can only be used in a server.", ephemeral=True
+                )
+            return False
+        return True
 
     @app_commands.command(
         name        = "lyrics",
@@ -182,9 +195,12 @@ class LyricsCog(commands.Cog, name="Lyrics"):
         sync: bool = True,
     ) -> None:
         await interaction.response.defer(thinking=True)
+        guild_id = interaction.guild_id
+        if guild_id is None:
+            return
 
-        player = self.bot.get_player(interaction.guild_id)
-        locale = get_locale_sync(interaction.guild_id)
+        player = self.bot.get_player(guild_id)
+        locale = get_locale_sync(guild_id)
 
         if not player.now_playing:
             await interaction.followup.send(
@@ -209,9 +225,16 @@ class LyricsCog(commands.Cog, name="Lyrics"):
             return
 
         # Fetch lyrics (may take a few seconds)
+        http_session = self.bot.http_session
+        if http_session is None:
+            await interaction.followup.send(
+                embed=error_embed(t("error.playback_fallback.title", locale), t("lyrics.error", locale)),
+                ephemeral=True,
+            )
+            return
         try:
             result = await asyncio.wait_for(
-                self.service.get_lyrics(video_url, self.bot.http_session),
+                self.service.get_lyrics(video_url, http_session),
                 timeout=30.0,
             )
         except asyncio.TimeoutError:

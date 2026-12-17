@@ -26,7 +26,7 @@ from __future__ import annotations
 import re
 import logging
 from dataclasses import dataclass, field
-from typing import Optional
+from typing import Any, Optional
 
 from models.enums import NLUIntent
 
@@ -184,7 +184,7 @@ class RegexNLU:
     def autocorrect_query(
         self,
         query: str,
-        fuzzy_index: Optional[object] = None,
+        fuzzy_index: Optional[Any] = None,
         *,
         min_score: float = 0.68,
     ) -> tuple[str, Optional[str], float]:
@@ -197,10 +197,10 @@ class RegexNLU:
         query_fn = getattr(fuzzy_index, "query", None)
         if not callable(query_fn):
             return query, None, 0.0
-        matches = query_fn(query, top_k=1, min_score=min_score)
-        if matches:
-            doc_id, title, score = matches[0]
-            return title, doc_id, float(score)
+        matches: Any = query_fn(query, top_k=1, min_score=min_score)
+        if matches and isinstance(matches, (list, tuple)) and len(matches[0]) >= 3:
+            doc_id, title, score = matches[0][0], matches[0][1], matches[0][2]
+            return str(title), str(doc_id), float(score)
         return query, None, 0.0
 
 

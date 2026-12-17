@@ -15,7 +15,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from typing import Optional, TYPE_CHECKING
+from typing import Any, Optional, TYPE_CHECKING
 
 import aiohttp
 import yt_dlp
@@ -34,7 +34,10 @@ _LANG_PRIORITY = ["th", "th-TH", "en", "en-US", "en-GB", "en-AU"]
 
 # ── yt-dlp options for subtitle metadata only (no download) ───────────────
 
+from core.youtube import build_ytdl_base_opts as _build_ytdl_base_opts
+
 _SUBTITLE_OPTS: dict = {
+    **_build_ytdl_base_opts(),
     "quiet":              True,
     "no_warnings":        True,
     "ignoreerrors":       True,
@@ -127,14 +130,9 @@ def _extract_subtitle_metadata(video_url: str) -> dict:
     Run yt-dlp synchronously to get subtitle/caption metadata.
     Called via run_in_executor.
     """
-    opts = {
-        **_SUBTITLE_OPTS,
-        "extractor_args": {
-            "youtube": {"player_client": ["android", "mweb", "web"]},
-        },
-    }
     try:
-        with yt_dlp.YoutubeDL(opts) as ydl:
+        ydl_cls: Any = yt_dlp.YoutubeDL
+        with ydl_cls(_SUBTITLE_OPTS) as ydl:
             info = ydl.extract_info(video_url, download=False)
             if not info:
                 return {}

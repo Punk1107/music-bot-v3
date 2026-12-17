@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 import asyncio
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
 import discord
 from discord import app_commands
@@ -25,13 +25,27 @@ class VocalCog(commands.Cog, name="Vocal"):
     def __init__(self, bot: "MusicBot") -> None:
         self.bot = bot
 
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.guild_id is None:
+            if not interaction.response.is_done():
+                await interaction.response.send_message(
+                    "❌ This command can only be used in a server.", ephemeral=True
+                )
+            else:
+                await interaction.followup.send(
+                    "❌ This command can only be used in a server.", ephemeral=True
+                )
+            return False
+        return True
+
     async def _check_permissions(self, interaction: discord.Interaction) -> bool:
         """Verify the user is connected to voice and has DJ/Admin permissions."""
         member = interaction.user
-        if not isinstance(member, discord.Member):
+        guild_id = interaction.guild_id
+        if not isinstance(member, discord.Member) or guild_id is None:
             return False
 
-        locale = await get_locale(interaction.guild_id, self.bot.db)
+        locale = await get_locale(guild_id, self.bot.db)
         if not member.voice or not member.voice.channel:
             await interaction.followup.send(
                 embed=error_embed(t("title.not_in_voice", locale), t("error.not_in_voice", locale)),
@@ -40,15 +54,15 @@ class VocalCog(commands.Cog, name="Vocal"):
             return False
 
         guild = interaction.guild
-        vc = guild.voice_client if guild else None
+        vc: Any = guild.voice_client if guild else None
         if vc and vc.channel != member.voice.channel:
             await interaction.followup.send(
-                embed=error_embed(t("title.wrong_channel", locale), t("error.wrong_channel", locale, channel=vc.channel.name)),
+                embed=error_embed(t("title.wrong_channel", locale), t("error.wrong_channel", locale, channel=getattr(vc.channel, "name", "voice"))),
                 ephemeral=True,
             )
             return False
 
-        cfg = await self.bot.db.get_server_config(interaction.guild_id)
+        cfg = await self.bot.db.get_server_config(guild_id)
         if not cfg.dj_role_id:
             return True
         if member.guild_permissions.administrator:
@@ -69,7 +83,7 @@ class VocalCog(commands.Cog, name="Vocal"):
         else:
             guild = self.bot.get_guild(guild_id)
             if guild and guild.voice_client:
-                vc = guild.voice_client
+                vc: Any = guild.voice_client
                 if vc.is_playing() or vc.is_paused():
                     vc.stop()
 
@@ -93,11 +107,12 @@ class VocalCog(commands.Cog, name="Vocal"):
         suppression: Optional[app_commands.Range[int, 1, 100]] = None,
     ) -> None:
         await interaction.response.defer(ephemeral=True)
-        if not await self._check_permissions(interaction):
+        guild_id = interaction.guild_id
+        if guild_id is None or not await self._check_permissions(interaction):
             return
 
-        locale = await get_locale(interaction.guild_id, self.bot.db)
-        player = self.bot.get_player(interaction.guild_id)
+        locale = await get_locale(guild_id, self.bot.db)
+        player = self.bot.get_player(guild_id)
 
         if mode is None and suppression is None:
             # Toggle off if active, otherwise activate remove mode
@@ -121,7 +136,7 @@ class VocalCog(commands.Cog, name="Vocal"):
             else:
                 player.vocal_mode = norm_mode
 
-        self._restart_audio(interaction.guild_id)
+        self._restart_audio(guild_id)
 
         if not player.vocal_mode:
             embed = discord.Embed(

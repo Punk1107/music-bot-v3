@@ -918,7 +918,10 @@ class DashboardService:
             src = track.stream_url_cache or track.url or track.title
             if src.startswith(("http://", "https://")) and track.stream_url_cache:
                 peaks = await extract_waveform_peaks(
-                    track.stream_url_cache, bins=bins, duration_hint=float(track.duration or 0)
+                    track.stream_url_cache,
+                    bins=bins,
+                    duration_hint=float(track.duration or 0),
+                    http_headers=getattr(track, "http_headers", None),
                 )
             else:
                 peaks = synthesize_deterministic_waveform(f"{track.title}|{track.url}", bins=bins)

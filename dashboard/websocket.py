@@ -79,7 +79,7 @@ class DashboardWebSocketManager:
         try:
             # Send initial payload: all guilds + server info
             guilds = self.service.get_all_guilds()
-            init_msg = {
+            init_msg: dict[str, Any] = {
                 "type": "init",
                 "guilds": guilds,
             }

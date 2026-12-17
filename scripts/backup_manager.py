@@ -88,7 +88,7 @@ def create_backup(
     Attempts `mysqldump` first; falls back to pure Python JSON export if mysqldump is missing.
     """
     h, p, u, pwd, db = _resolve_connection_params(host, port, user, password, db_name)
-    target_dir = Path(dest_dir or getattr(config, "DB_BACKUP_DIR", "backups"))
+    target_dir = Path(dest_dir) if dest_dir is not None else Path(str(getattr(config, "DB_BACKUP_DIR", "backups")))
     target_dir.mkdir(parents=True, exist_ok=True)
 
     timestamp = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%d_%H%M%S")
@@ -170,7 +170,7 @@ def _create_json_backup(
                     # Normalize datetimes/dates to ISO strings
                     clean_rows = []
                     for r in rows:
-                        clean_row = {}
+                        clean_row: dict[str, Any] = {}
                         for k, v in r.items():
                             if isinstance(v, (dt.datetime, dt.date, dt.time)):
                                 clean_row[k] = v.isoformat()
@@ -368,11 +368,11 @@ def _restore_json_backup(
 
 def list_backups(dest_dir: Optional[str | Path] = None) -> list[dict[str, Any]]:
     """List all available backup archives in dest_dir sorted newest first."""
-    target_dir = Path(dest_dir or getattr(config, "DB_BACKUP_DIR", "backups"))
+    target_dir = Path(dest_dir) if dest_dir is not None else Path(str(getattr(config, "DB_BACKUP_DIR", "backups")))
     if not target_dir.exists():
         return []
 
-    backups = []
+    backups: list[dict[str, Any]] = []
     for f in target_dir.iterdir():
         if f.is_file() and (f.name.endswith(".sql") or f.name.endswith(".sql.gz") or f.name.endswith(".json") or f.name.endswith(".json.gz")):
             stat = f.stat()

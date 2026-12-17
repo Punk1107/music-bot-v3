@@ -70,6 +70,19 @@ class HealthCog(commands.Cog, name="Health"):
     def __init__(self, bot: "MusicBot") -> None:
         self.bot = bot
 
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.guild_id is None:
+            if not interaction.response.is_done():
+                await interaction.response.send_message(
+                    "❌ This command can only be used in a server.", ephemeral=True
+                )
+            else:
+                await interaction.followup.send(
+                    "❌ This command can only be used in a server.", ephemeral=True
+                )
+            return False
+        return True
+
     async def _check_dj(self, interaction: discord.Interaction) -> bool:
         try:
             cfg = (

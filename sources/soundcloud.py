@@ -14,7 +14,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from typing import Optional
+from typing import cast, Optional
 
 import yt_dlp
 
@@ -74,7 +74,7 @@ def _run_sc_ytdl(opts: dict, query: str) -> Optional[dict]:
     """Synchronous yt-dlp call — run via run_in_executor."""
     try:
         with yt_dlp.YoutubeDL(opts) as ydl:
-            return ydl.extract_info(query, download=False)
+            return cast(Optional[dict], ydl.extract_info(query, download=False))
     except Exception as exc:
         logger.warning("SoundCloud yt-dlp error: %s", exc)
         return None

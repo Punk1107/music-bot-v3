@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import logging
 import math
-from typing import TYPE_CHECKING, Optional
+from typing import cast, TYPE_CHECKING, Optional
 import discord
 
 from core.i18n import t, get_locale_sync
@@ -60,7 +60,9 @@ class MusicControlView(discord.ui.View):
 
     def _vc(self, interaction: discord.Interaction) -> Optional[discord.VoiceClient]:
         guild = self.bot.get_guild(self.guild_id)
-        return guild.voice_client if guild else None
+        if guild is None or guild.voice_client is None:
+            return None
+        return cast(discord.VoiceClient, guild.voice_client)
 
     def _sync_buttons(self) -> None:
         player     = self.bot.get_player(self.guild_id)

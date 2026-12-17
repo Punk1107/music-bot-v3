@@ -34,6 +34,19 @@ class SchedulerCog(commands.Cog, name="Scheduler"):
         self.bot = bot
         self.service = MusicSchedulerService(bot)
 
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.guild_id is None:
+            if not interaction.response.is_done():
+                await interaction.response.send_message(
+                    "❌ This command can only be used in a server.", ephemeral=True
+                )
+            else:
+                await interaction.followup.send(
+                    "❌ This command can only be used in a server.", ephemeral=True
+                )
+            return False
+        return True
+
     schedule_group = app_commands.Group(
         name="schedule",
         description="Server Music Scheduler & Alarm Clock powered by MySQL",
@@ -224,8 +237,11 @@ class SchedulerCog(commands.Cog, name="Scheduler"):
     @schedule_group.command(name="flow_list", description="8.1 List all LocalFlow automation workflows for this server")
     async def flow_list(self, interaction: discord.Interaction) -> None:
         await interaction.response.defer(ephemeral=True)
+        guild_id = interaction.guild_id
+        if guild_id is None:
+            return
         hub = self._get_flow_hub()
-        flows = hub.list_workflows(interaction.guild_id)
+        flows = hub.list_workflows(guild_id)
         if not flows:
             await interaction.followup.send("⚡ No LocalFlow workflows installed yet. Try `/schedule flow_template`!", ephemeral=True)
             return
@@ -243,11 +259,14 @@ class SchedulerCog(commands.Cog, name="Scheduler"):
     ])
     async def flow_template(self, interaction: discord.Interaction, template: str) -> None:
         await interaction.response.defer(ephemeral=True)
+        guild_id = interaction.guild_id
+        if guild_id is None:
+            return
         if not _is_admin(interaction.user):
             await interaction.followup.send("❌ Administrator permission required.", ephemeral=True)
             return
         hub = self._get_flow_hub()
-        bp = hub.install_template(interaction.guild_id, template)
+        bp = hub.install_template(guild_id, template)
         if bp is None:
             await interaction.followup.send(f"❌ Template `{template}` not found.", ephemeral=True)
             return
@@ -259,8 +278,11 @@ class SchedulerCog(commands.Cog, name="Scheduler"):
     @schedule_group.command(name="flow_test", description="8.18 Dry-Run Simulator & Mock Event Injector for a LocalFlow workflow")
     async def flow_test(self, interaction: discord.Interaction, flow_id: str) -> None:
         await interaction.response.defer(ephemeral=True)
+        guild_id = interaction.guild_id
+        if guild_id is None:
+            return
         hub = self._get_flow_hub()
-        bp = hub.get_workflow(interaction.guild_id, flow_id)
+        bp = hub.get_workflow(guild_id, flow_id)
         if bp is None:
             await interaction.followup.send(f"❌ Workflow `{flow_id}` not found.", ephemeral=True)
             return
@@ -273,8 +295,11 @@ class SchedulerCog(commands.Cog, name="Scheduler"):
     @schedule_group.command(name="flow_verify", description="8.40 Run LocalFlow built-in offline unit test suite across all guild workflows")
     async def flow_verify(self, interaction: discord.Interaction) -> None:
         await interaction.response.defer(ephemeral=True)
+        guild_id = interaction.guild_id
+        if guild_id is None:
+            return
         hub = self._get_flow_hub()
-        flows = hub.list_workflows(interaction.guild_id)
+        flows = hub.list_workflows(guild_id)
         if not flows:
             await interaction.followup.send("ℹ️ No workflows to verify.", ephemeral=True)
             return
@@ -305,8 +330,11 @@ class SchedulerCog(commands.Cog, name="Scheduler"):
     @schedule_group.command(name="macro", description="8.22 Execute a Declarative LocalFlow Slash Macro workflow")
     async def flow_macro(self, interaction: discord.Interaction, name: str, args: str = "") -> None:
         await interaction.response.defer(ephemeral=True)
+        guild_id = interaction.guild_id
+        if guild_id is None:
+            return
         hub = self._get_flow_hub()
-        bp = hub.get_macro_workflow(interaction.guild_id, name)
+        bp = hub.get_macro_workflow(guild_id, name)
         if bp is None:
             await interaction.followup.send(f"❌ Macro workflow `{name}` not found.", ephemeral=True)
             return

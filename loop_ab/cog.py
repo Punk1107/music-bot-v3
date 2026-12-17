@@ -29,13 +29,27 @@ class LoopABCog(commands.Cog, name="LoopAB"):
         self.bot = bot
         self.service = LoopABService(bot)
 
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.guild_id is None:
+            if not interaction.response.is_done():
+                await interaction.response.send_message(
+                    "❌ This command can only be used in a server.", ephemeral=True
+                )
+            else:
+                await interaction.followup.send(
+                    "❌ This command can only be used in a server.", ephemeral=True
+                )
+            return False
+        return True
+
     async def _check_permissions(self, interaction: discord.Interaction) -> bool:
         """Verify the user is connected to voice and has DJ/Admin permissions."""
         member = interaction.user
-        if not isinstance(member, discord.Member):
+        guild_id = interaction.guild_id
+        if not isinstance(member, discord.Member) or guild_id is None:
             return False
 
-        locale = await get_locale(interaction.guild_id, self.bot.db)
+        locale = await get_locale(guild_id, self.bot.db)
         if not member.voice or not member.voice.channel:
             await interaction.followup.send(
                 embed=error_embed(t("title.not_in_voice", locale), t("error.not_in_voice", locale)),
@@ -47,12 +61,12 @@ class LoopABCog(commands.Cog, name="LoopAB"):
         vc = guild.voice_client if guild else None
         if vc and vc.channel != member.voice.channel:
             await interaction.followup.send(
-                embed=error_embed(t("title.wrong_channel", locale), t("error.wrong_channel", locale, channel=vc.channel.name)),
+                embed=error_embed(t("title.wrong_channel", locale), t("error.wrong_channel", locale, channel=getattr(vc.channel, "name", "voice"))),
                 ephemeral=True,
             )
             return False
 
-        cfg = await self.bot.db.get_server_config(interaction.guild_id)
+        cfg = await self.bot.db.get_server_config(guild_id)
         if not cfg.dj_role_id:
             return True
         if member.guild_permissions.administrator:
@@ -80,14 +94,15 @@ class LoopABCog(commands.Cog, name="LoopAB"):
         snap_beat: bool = False,
     ) -> None:
         await interaction.response.defer(ephemeral=True)
-        if not await self._check_permissions(interaction):
+        guild_id = interaction.guild_id
+        if guild_id is None or not await self._check_permissions(interaction):
             return
 
-        locale = await get_locale(interaction.guild_id, self.bot.db)
+        locale = await get_locale(guild_id, self.bot.db)
 
         # Handling 'off', 'stop', 'clear' shortcut in start argument
         if start.lower().strip() in ("off", "stop", "clear", "cancel"):
-            stopped = self.service.stop_loop(interaction.guild_id)
+            stopped = self.service.stop_loop(guild_id)
             if stopped:
                 await interaction.followup.send(
                     embed=success_embed("Loop A-B", t("loopab.disabled", locale)),
@@ -102,7 +117,7 @@ class LoopABCog(commands.Cog, name="LoopAB"):
 
         # Status check shortcut
         if start.lower().strip() == "status":
-            status = self.service.get_status(interaction.guild_id)
+            status = self.service.get_status(guild_id)
             if status:
                 s_str = format_duration(status[0])
                 e_str = format_duration(status[1])
@@ -148,7 +163,7 @@ class LoopABCog(commands.Cog, name="LoopAB"):
             )
             return
 
-        player = self.bot.get_player(interaction.guild_id)
+        player = self.bot.get_player(guild_id)
         if not player.now_playing:
             await interaction.followup.send(
                 embed=error_embed("Not Playing", t("error.not_playing", locale)),
@@ -169,7 +184,7 @@ class LoopABCog(commands.Cog, name="LoopAB"):
                 if snapped_e > snapped_s:
                     start_sec, end_sec = snapped_s, snapped_e
 
-        ok, err = await self.service.start_loop(interaction.guild_id, start_sec, end_sec)
+        ok, err = await self.service.start_loop(guild_id, start_sec, end_sec)
         if ok:
             actual_start, actual_end = player.loop_ab_range or (start_sec, end_sec)
             start_formatted = format_duration(actual_start)
@@ -198,11 +213,12 @@ class LoopABCog(commands.Cog, name="LoopAB"):
     @app_commands.command(name="loopab_off", description="Turn off active Loop A-B repetition")
     async def loopab_off(self, interaction: discord.Interaction) -> None:
         await interaction.response.defer(ephemeral=True)
-        if not await self._check_permissions(interaction):
+        guild_id = interaction.guild_id
+        if guild_id is None or not await self._check_permissions(interaction):
             return
 
-        locale = await get_locale(interaction.guild_id, self.bot.db)
-        stopped = self.service.stop_loop(interaction.guild_id)
+        locale = await get_locale(guild_id, self.bot.db)
+        stopped = self.service.stop_loop(guild_id)
         if stopped:
             await interaction.followup.send(
                 embed=success_embed("Loop A-B", t("loopab.disabled", locale)),

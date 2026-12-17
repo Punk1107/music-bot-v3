@@ -690,49 +690,9 @@ class MusicCog(commands.Cog, name="Music"):
 
             # Feature 13: acquire pre-warmed source from pool
             raw_source = self.bot.ffmpeg_pool.acquire(stream_url, ffmpeg_opts)
-            # Wrap in PCMVolumeTransformer for real-time live volume control without restarting FFmpeg
-            source: discord.AudioSource = discord.PCMVolumeTransformer(raw_source, volume=player.volume)
-            # Gen 6.0 Domain 1: Wrap with PsychoacousticPCMTransformer (voice ducking, phase guard, RMS metering)
-            if (
-                isinstance(source, discord.AudioSource)
-                and getattr(player, "dsp", None) is not None
-                and player.dsp.needs_realtime_pcm()
-            ):
-                from dsp.pcm_engine import PsychoacousticPCMTransformer
-                from governance import GovernanceHub
-                from party import PartyHub
-                ducker = getattr(self.bot, "voice_ducker", None)
-                if ducker and player.dsp.voice_ducking:
-                    ducker.attach_voice_client_hook(guild_id, vc)
-                party_hub = getattr(self.bot, "party", None)
-                pst = party_hub.get_guild(guild_id) if isinstance(party_hub, PartyHub) else None
-                gov_hub = getattr(self.bot, "governance", None)
-                gst = gov_hub.get_guild(guild_id) if isinstance(gov_hub, GovernanceHub) else None
-
-                # Gen 6.0 Feature 4.2: Curfew volume cap
-                if gst is not None and gst.curfew.is_active_at():
-                    capped = gst.curfew.clamp_volume(player.volume)
-                    if capped < player.volume:
-                        player.volume = capped
-                        source.volume = capped
-
-                # Gen 6.0 Features 4.1 (Multi-Zone) & 4.7 (Egress Quota metering)
-                def _on_pcm(frame: bytes, _gst=gst) -> None:
-                    if _gst is None:
-                        return
-                    if _gst.quota.monthly_limit_bytes > 0:
-                        _gst.quota.record_egress(len(frame))
-                    if _gst.multizone.active:
-                        _gst.multizone.replicate_frame(frame)
-
-                source = PsychoacousticPCMTransformer(
-                    source,
-                    player.dsp,
-                    is_dj_speaking=(lambda gid=guild_id, d=ducker: d.is_speaking(gid)) if ducker else None,
-                    soundboard=pst.soundboard if pst else None,
-                    broadcaster=pst.broadcaster if pst else None,
-                    on_pcm_frame=_on_pcm if gst is not None else None,
-                )
+            # Wrap with PCMVolumeTransformer, unconditional Curfew cap, and PsychoacousticPCMTransformer
+            from core.audio import wrap_realtime_audio_source
+            source = wrap_realtime_audio_source(self.bot, guild_id, vc, player, raw_source)
             vc.play(source, after=after_play)
             # Gen 6.0 Feature 4.11: Discord Stage Channel Auto-Speaker & Dynamic Topic
             from governance import GovernanceHub as _GovHub
@@ -868,6 +828,7 @@ class MusicCog(commands.Cog, name="Music"):
                     bpm_curr = await PCMChunkAnalyzer.detect_bpm(
                         current_track.stream_url_cache,
                         track_duration=current_track.duration,
+                        http_headers=getattr(current_track, "http_headers", None),
                     )
                     if bpm_curr:
                         current_track.detected_bpm = bpm_curr
@@ -876,6 +837,7 @@ class MusicCog(commands.Cog, name="Music"):
                     bpm_next = await PCMChunkAnalyzer.detect_bpm(
                         next_track.stream_url_cache,
                         track_duration=next_track.duration,
+                        http_headers=getattr(next_track, "http_headers", None),
                     )
                     if bpm_next:
                         next_track.detected_bpm = bpm_next
@@ -1611,7 +1573,7 @@ class MusicCog(commands.Cog, name="Music"):
             voters      = voter_names,
             locale      = locale,
         )
-        msg = await interaction.followup.send(embed=embed, view=view)  # type: ignore[func-returns-value]
+        msg = await interaction.followup.send(embed=embed, view=view, wait=True)
         view.set_message(msg)
 
     @app_commands.command(name="stop", description="Stop playback and clear the queue (bot stays in channel)")

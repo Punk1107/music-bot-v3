@@ -19,7 +19,7 @@ from pathlib import Path
 import re
 import time
 from dataclasses import dataclass
-from typing import Optional
+from typing import Any, Optional
 
 import yt_dlp
 
@@ -147,7 +147,10 @@ def _chapters_from_description(description: str, video_duration: float) -> list[
 
 # ── yt-dlp extraction ────────────────────────────────────────────────────────
 
+from core.youtube import build_ytdl_base_opts as _build_ytdl_base_opts
+
 _CHAPTER_OPTS: dict = {
+    **_build_ytdl_base_opts(),
     "quiet":              True,
     "no_warnings":        True,
     "ignoreerrors":       True,
@@ -156,21 +159,14 @@ _CHAPTER_OPTS: dict = {
     "extract_flat":       False,
     "noplaylist":         True,
     "socket_timeout":     15,
-    "extractor_args": {
-        "youtube": {"player_client": ["android", "mweb", "web"]},
-    },
 }
-
-from core.youtube import resolve_cookie_file as _resolve_cookie_file
-_cookie_file = _resolve_cookie_file()
-if _cookie_file:
-    _CHAPTER_OPTS["cookiefile"] = _cookie_file
 
 
 def _fetch_chapter_metadata(video_url: str) -> dict:
     """Synchronous yt-dlp call — run via run_in_executor."""
     try:
-        with yt_dlp.YoutubeDL(_CHAPTER_OPTS) as ydl:
+        ydl_cls: Any = yt_dlp.YoutubeDL
+        with ydl_cls(_CHAPTER_OPTS) as ydl:
             info = ydl.extract_info(video_url, download=False)
             if not info:
                 return {}
@@ -299,15 +295,21 @@ async def detect_silence_chapters(
     noise_db: int = -40,
     min_silence_sec: float = 1.5,
     timeout: float = 12.0,
+    http_headers: Optional[dict] = None,
 ) -> list[Chapter]:
     """Run background FFmpeg `silencedetect=n=-40dB:d=1.5` and build Chapter list."""
     import subprocess
+    from core.audio import build_ffmpeg_header_args
 
     def _run() -> str:
         cmd = [
             "ffmpeg",
             "-hide_banner",
             "-nostats",
+            "-reconnect", "1",
+            "-reconnect_streamed", "1",
+            "-reconnect_on_http_error", "4xx,5xx",
+            *build_ffmpeg_header_args(http_headers, quote=False),
             "-i", stream_url,
             "-vn",
             "-af", f"silencedetect=n={noise_db}dB:d={min_silence_sec}",

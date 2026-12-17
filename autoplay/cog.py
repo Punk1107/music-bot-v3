@@ -32,6 +32,19 @@ class AutoplayCog(commands.Cog, name="Autoplay"):
     def __init__(self, bot: "MusicBot") -> None:
         self.bot = bot
 
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.guild_id is None:
+            if not interaction.response.is_done():
+                await interaction.response.send_message(
+                    "❌ This command can only be used in a server.", ephemeral=True
+                )
+            else:
+                await interaction.followup.send(
+                    "❌ This command can only be used in a server.", ephemeral=True
+                )
+            return False
+        return True
+
     # ── /autoplay ─────────────────────────────────────────────────────────────
 
     @app_commands.command(
@@ -46,9 +59,12 @@ class AutoplayCog(commands.Cog, name="Autoplay"):
     ])
     async def autoplay(self, interaction: discord.Interaction, mode: str) -> None:
         await interaction.response.defer(ephemeral=True)
+        guild_id = interaction.guild_id
+        if guild_id is None:
+            return
 
-        locale = await get_locale(interaction.guild_id, self.bot.db)
-        player = self.bot.get_player(interaction.guild_id)
+        locale = await get_locale(guild_id, self.bot.db)
+        player = self.bot.get_player(guild_id)
 
         if mode == "status":
             state = "✅ Enabled" if player.smart_autoplay else "❌ Disabled"
@@ -75,11 +91,11 @@ class AutoplayCog(commands.Cog, name="Autoplay"):
             if vc and vc.channel and (not user_channel or user_channel != vc.channel):
                 if not is_admin:
                     await interaction.followup.send(
-                        embed=error_embed(t("title.wrong_channel", locale), t("error.wrong_channel", locale, channel=vc.channel.name)),
+                        embed=error_embed(t("title.wrong_channel", locale), t("error.wrong_channel", locale, channel=getattr(vc.channel, "name", "voice"))),
                         ephemeral=True,
                     )
                     return
-            cfg = await self.bot.db.get_server_config(interaction.guild_id)
+            cfg = await self.bot.db.get_server_config(guild_id)
             if cfg and cfg.dj_only and cfg.dj_role_id and not is_admin:
                 dj_role = interaction.guild.get_role(cfg.dj_role_id)
                 roles = getattr(user, "roles", [])
@@ -95,10 +111,10 @@ class AutoplayCog(commands.Cog, name="Autoplay"):
 
         # Reset history when turning off so fresh picks on next enable
         if not is_on:
-            await self.bot.autoplay.reset_history(interaction.guild_id)
+            await self.bot.autoplay.reset_history(guild_id)
 
         if hasattr(self.bot, "update_clean_board"):
-            self.bot.track_task(self.bot.update_clean_board(interaction.guild_id))
+            self.bot.track_task(self.bot.update_clean_board(guild_id))
 
         desc = t("autoplay.desc_on", locale) if is_on else t("autoplay.desc_off", locale)
         await interaction.followup.send(

@@ -25,6 +25,19 @@ class PlaylistCog(commands.Cog, name="Playlist"):
         self.bot = bot
         self.service = PlaylistService(bot)
 
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.guild_id is None:
+            if not interaction.response.is_done():
+                await interaction.response.send_message(
+                    "❌ This command can only be used in a server.", ephemeral=True
+                )
+            else:
+                await interaction.followup.send(
+                    "❌ This command can only be used in a server.", ephemeral=True
+                )
+            return False
+        return True
+
     playlist_group = app_commands.Group(name="playlist", description="Multi-Playlist Personal Manager")
 
     @playlist_group.command(name="create", description="Create a new personal or shared playlist")

@@ -185,7 +185,13 @@ class IntelligenceHub:
         if not src:
             return None
 
-        pcm = await decode_pcm_mono_async(src, duration_sec=duration_sec, sample_rate=8000, timeout=timeout)
+        pcm = await decode_pcm_mono_async(
+            src,
+            duration_sec=duration_sec,
+            sample_rate=8000,
+            timeout=timeout,
+            http_headers=getattr(track, "http_headers", None),
+        )
         if not pcm:
             return None
 

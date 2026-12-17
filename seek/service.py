@@ -13,7 +13,7 @@ import contextlib
 import datetime
 import logging
 import time
-from typing import TYPE_CHECKING, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Optional, Tuple
 
 import discord
 
@@ -40,7 +40,7 @@ class SeekService:
             logger.warning("seek_to: guild %d not found", guild_id)
             return False
 
-        vc: Optional[discord.VoiceClient] = guild.voice_client
+        vc: Any = guild.voice_client
         if not vc or not vc.is_connected():
             logger.warning("seek_to: no connected voice client for guild %d", guild_id)
             return False
@@ -131,7 +131,7 @@ class SeekService:
                 )
                 return
 
-            music_cog = self.bot.cogs.get("Music")
+            music_cog: Any = self.bot.cogs.get("Music")
             if music_cog:
                 asyncio.run_coroutine_threadsafe(
                     music_cog._play_next(guild_id), self.bot.loop
@@ -150,26 +150,13 @@ class SeekService:
 
         # Start new source with seek offset
         try:
-            source: discord.AudioSource = discord.FFmpegPCMAudio(
+            from core.audio import wrap_realtime_audio_source
+            raw_source: discord.AudioSource = discord.FFmpegPCMAudio(
                 stream_url,
                 before_options=before_opts,
                 options=after_opts,
             )
-            source = discord.PCMVolumeTransformer(source, volume=player.volume)
-            if (
-                isinstance(source, discord.AudioSource)
-                and getattr(player, "dsp", None) is not None
-                and player.dsp.needs_realtime_pcm()
-            ):
-                from dsp.pcm_engine import PsychoacousticPCMTransformer
-                ducker = getattr(self.bot, "voice_ducker", None)
-                if ducker and player.dsp.voice_ducking:
-                    ducker.attach_voice_client_hook(guild_id, vc)
-                source = PsychoacousticPCMTransformer(
-                    source,
-                    player.dsp,
-                    is_dj_speaking=(lambda gid=guild_id, d=ducker: d.is_speaking(gid)) if ducker else None,
-                )
+            source = wrap_realtime_audio_source(self.bot, guild_id, vc, player, raw_source)
             vc.play(source, after=after_seek)
             if was_paused:
                 vc.pause()
@@ -241,7 +228,7 @@ class SeekService:
             return False
 
         guild = self.bot.get_guild(guild_id)
-        vc = guild.voice_client if guild else None
+        vc: Any = guild.voice_client if guild else None
         if not vc or not (vc.is_playing() or vc.is_paused()):
             return False
 

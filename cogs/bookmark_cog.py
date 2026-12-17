@@ -35,6 +35,19 @@ class BookmarkCog(commands.Cog, name="Bookmark"):
     def __init__(self, bot: "MusicBot") -> None:
         self.bot = bot
 
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.guild_id is None:
+            if not interaction.response.is_done():
+                await interaction.response.send_message(
+                    "❌ This command can only be used in a server.", ephemeral=True
+                )
+            else:
+                await interaction.followup.send(
+                    "❌ This command can only be used in a server.", ephemeral=True
+                )
+            return False
+        return True
+
     # ── Slash Command Group: /bookmark ────────────────────────────────────────
 
     bookmark_group = app_commands.Group(

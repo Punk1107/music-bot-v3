@@ -17,7 +17,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import random
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
 import discord
 from discord import app_commands
@@ -76,7 +76,7 @@ class SCSearchSelect(discord.ui.Select):
 
         # Ensure user is in a voice channel
         locale = await get_locale(self.guild_id, self.bot.db)
-        member = interaction.guild.get_member(interaction.user.id)
+        member = interaction.guild.get_member(interaction.user.id) if interaction.guild else None
         if not member or not member.voice or not member.voice.channel:
             await interaction.followup.send(
                 embed=error_embed(t("title.not_in_voice", locale), t("error.not_in_voice", locale)),
@@ -89,7 +89,7 @@ class SCSearchSelect(discord.ui.Select):
         track.requested_by_name = interaction.user.display_name
 
         # Get or create player
-        music_cog = self.bot.cogs.get("Music")
+        music_cog: Any = self.bot.cogs.get("Music")
         if not music_cog:
             await interaction.followup.send(
                 embed=error_embed("Internal Error", "Music system not available."),
@@ -106,7 +106,7 @@ class SCSearchSelect(discord.ui.Select):
             return
 
         guild = self.bot.get_guild(self.guild_id)
-        vc    = guild.voice_client if guild else None
+        vc: Any = guild.voice_client if guild else None
         if not vc:
             vc = await music_cog._ensure_voice(interaction)
             if not vc:
@@ -134,7 +134,7 @@ class SCSearchSelect(discord.ui.Select):
         # Disable all items in the parent view
         if self.view:
             for child in self.view.children:
-                child.disabled = True
+                setattr(child, "disabled", True)
         if interaction.message:
             try:
                 await interaction.message.edit(view=self.view)
@@ -162,7 +162,7 @@ class SCSearchView(discord.ui.View):
 
     async def on_timeout(self) -> None:
         for child in self.children:
-            child.disabled = True
+            setattr(child, "disabled", True)
 
 
 # ── Sources Cog ──────────────────────────────────────────────────────────────
@@ -175,6 +175,19 @@ class SourcesCog(commands.Cog, name="Sources"):
         self.router = MultiSourceRouter()
         # Attach router to bot so other cogs (e.g. MusicCog) can reach it
         bot.sources_router = self.router
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.guild_id is None:
+            if not interaction.response.is_done():
+                await interaction.response.send_message(
+                    "❌ This command can only be used in a server.", ephemeral=True
+                )
+            else:
+                await interaction.followup.send(
+                    "❌ This command can only be used in a server.", ephemeral=True
+                )
+            return False
+        return True
 
     # ── /scsearch ────────────────────────────────────────────────────────────
 
@@ -215,7 +228,10 @@ class SourcesCog(commands.Cog, name="Sources"):
             )
             return
 
-        locale = get_locale_sync(interaction.guild_id)
+        guild_id = interaction.guild_id
+        if guild_id is None:
+            return
+        locale = get_locale_sync(guild_id)
         embed = discord.Embed(
             title       = f"🔊  SoundCloud Search: {discord.utils.escape_markdown(query[:50])}",
             description = "\n".join(
@@ -227,7 +243,7 @@ class SourcesCog(commands.Cog, name="Sources"):
         )
         embed.set_footer(text=t("sources.sc_select_footer", locale))
 
-        view = SCSearchView(bot=self.bot, guild_id=interaction.guild_id, tracks=tracks)
+        view = SCSearchView(bot=self.bot, guild_id=guild_id, tracks=tracks)
         await interaction.followup.send(embed=embed, view=view)
 
     # ── /play integration helper ─────────────────────────────────────────────
@@ -252,7 +268,11 @@ class SourcesCog(commands.Cog, name="Sources"):
         if not interaction.response.is_done():
             await interaction.response.defer()
 
-        locale = await get_locale(interaction.guild_id, self.bot.db)
+        guild_id = interaction.guild_id
+        if guild_id is None:
+            return True
+
+        locale = await get_locale(guild_id, self.bot.db)
         kind = classify(query)
 
         # Resolve tracks
@@ -278,7 +298,7 @@ class SourcesCog(commands.Cog, name="Sources"):
             return True
 
         # Ensure voice connection
-        music_cog = self.bot.cogs.get("Music")
+        music_cog: Any = self.bot.cogs.get("Music")
         if not music_cog:
             await interaction.followup.send(
                 embed=error_embed("Internal Error", "Music system not available."),
@@ -286,11 +306,11 @@ class SourcesCog(commands.Cog, name="Sources"):
             )
             return True
 
-        vc = await music_cog._ensure_voice(interaction)
+        vc: Any = await music_cog._ensure_voice(interaction)
         if not vc:
             return True
 
-        player = self.bot.get_player(interaction.guild_id)
+        player = self.bot.get_player(guild_id)
 
         if len(tracks) == 1 and player.per_user_limit > 0 and player.user_track_count(interaction.user.id) >= player.per_user_limit:
             await interaction.followup.send(
@@ -325,16 +345,16 @@ class SourcesCog(commands.Cog, name="Sources"):
             await player.reorder_fair_share()
         if vc and vc.channel and hasattr(self.bot, "db") and hasattr(self.bot.db, "save_queue"):
             self.bot.track_task(
-                self.bot.db.save_queue(interaction.guild_id, vc.channel.id, player.queue)
+                self.bot.db.save_queue(guild_id, vc.channel.id, player.queue)
             )
 
         await interaction.followup.send(embed=embed)
 
         if not vc.is_playing() and not vc.is_paused():
-            self.bot.track_task(music_cog._play_next(interaction.guild_id), name=f"sc_play_next_{interaction.guild_id}")
+            self.bot.track_task(music_cog._play_next(guild_id), name=f"sc_play_next_{guild_id}")
         else:
             if hasattr(self.bot, "update_clean_board"):
-                self.bot.track_task(self.bot.update_clean_board(interaction.guild_id))
+                self.bot.track_task(self.bot.update_clean_board(guild_id))
 
         return True
 
