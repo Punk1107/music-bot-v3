@@ -37,6 +37,19 @@ class QuizCog(commands.Cog, name="Quiz"):
         self._glicko: dict[int, Glicko2Registry] = {}
         self._tournaments: dict[int, QuizTournamentBracket] = {}
 
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.guild_id is None:
+            if not interaction.response.is_done():
+                await interaction.response.send_message(
+                    "❌ This command can only be used in a server.", ephemeral=True
+                )
+            else:
+                await interaction.followup.send(
+                    "❌ This command can only be used in a server.", ephemeral=True
+                )
+            return False
+        return True
+
     def _get_glicko(self, guild_id: int) -> Glicko2Registry:
         if guild_id not in self._glicko:
             self._glicko[guild_id] = Glicko2Registry()
@@ -177,7 +190,10 @@ class QuizCog(commands.Cog, name="Quiz"):
                 if vc.is_playing() or vc.is_paused():
                     vc.stop()
 
-                ffmpeg_opts = self.bot.audio_processor.build_ffmpeg_options(volume=0.8)
+                ffmpeg_opts = self.bot.audio_processor.build_ffmpeg_options(
+                    volume=0.8,
+                    http_headers=getattr(track, "http_headers", None),
+                )
                 source = discord.FFmpegPCMAudio(stream_url, **ffmpeg_opts)
                 vc.play(source)
 
@@ -194,9 +210,10 @@ class QuizCog(commands.Cog, name="Quiz"):
                 def check_msg(m: discord.Message) -> bool:
                     return m.channel.id == session.channel.id and not m.author.bot
 
-                end_time = asyncio.get_event_loop().time() + 20.0
-                while asyncio.get_event_loop().time() < end_time and session.round_active:
-                    timeout = max(0.5, end_time - asyncio.get_event_loop().time())
+                running_loop = asyncio.get_running_loop()
+                end_time = running_loop.time() + 20.0
+                while running_loop.time() < end_time and session.round_active:
+                    timeout = max(0.5, end_time - running_loop.time())
                     try:
                         msg = await self.bot.wait_for("message", check=check_msg, timeout=timeout)
                         if session.register_text_guess(msg.author, msg.content):

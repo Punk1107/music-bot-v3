@@ -541,3 +541,69 @@ def build_player_ffmpeg_options(
         prev_bpm         = getattr(dsp_state, "last_track_bpm", None) if dsp_state else None,
         track_bpm        = getattr(track, "detected_bpm", None) if track else None,
     )
+
+
+def wrap_realtime_audio_source(
+    bot: Any,
+    guild_id: int,
+    vc: Any,
+    player: Any,
+    raw_source: Any,
+) -> Any:
+    """
+    Wrap a raw FFmpegPCMAudio source with PCMVolumeTransformer, enforce active
+    Curfew volume caps unconditionally (Feature 4.2), and attach
+    PsychoacousticPCMTransformer when real-time DSP, Soundboard (3.3),
+    Radio Broadcast (3.5), Multi-Zone Fanout (4.1), or Egress Quota (4.7) is active.
+    """
+    import discord
+    from governance import GovernanceHub
+    from party import PartyHub
+
+    source: Any = discord.PCMVolumeTransformer(raw_source, volume=player.volume)
+
+    party_hub = getattr(bot, "party", None)
+    pst = party_hub.get_guild(guild_id) if isinstance(party_hub, PartyHub) else None
+    gov_hub = getattr(bot, "governance", None)
+    gst = gov_hub.get_guild(guild_id) if isinstance(gov_hub, GovernanceHub) else None
+
+    # Gen 6.0 Feature 4.2: Curfew volume cap applies unconditionally
+    if gst is not None and gst.curfew.is_active_at():
+        capped = gst.curfew.clamp_volume(player.volume)
+        if capped < player.volume:
+            player.volume = capped
+            if hasattr(source, "volume"):
+                setattr(source, "volume", capped)
+
+    dsp = getattr(player, "dsp", None)
+    need_pcm = bool(
+        (dsp is not None and dsp.needs_realtime_pcm())
+        or (pst is not None and (getattr(pst.soundboard, "pending_frames", 0) > 0 or getattr(pst.broadcaster, "active", False)))
+        or (gst is not None and (gst.multizone.active or gst.quota.monthly_limit_bytes > 0))
+    )
+    if isinstance(source, discord.AudioSource) and dsp is not None and need_pcm:
+        from dsp.pcm_engine import PsychoacousticPCMTransformer
+        ducker = getattr(bot, "voice_ducker", None)
+        if ducker and dsp.voice_ducking:
+            ducker.attach_voice_client_hook(guild_id, vc)
+
+        def _on_pcm(frame: bytes, _gst: Any = gst) -> None:
+            if _gst is None:
+                return
+            if _gst.quota.monthly_limit_bytes > 0:
+                _gst.quota.record_egress(len(frame))
+            if _gst.multizone.active:
+                _gst.multizone.replicate_frame(frame)
+
+        def _is_dj_speaking(_gid: int = guild_id, _d: Any = ducker) -> bool:
+            return bool(_d.is_speaking(_gid))
+
+        source = PsychoacousticPCMTransformer(
+            source,
+            dsp,
+            is_dj_speaking=_is_dj_speaking if ducker else None,
+            soundboard=pst.soundboard if pst else None,
+            broadcaster=pst.broadcaster if pst else None,
+            on_pcm_frame=_on_pcm if gst is not None else None,
+        )
+    return source

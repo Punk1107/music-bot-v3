@@ -15,7 +15,7 @@ Supported locales: en, th, zh_cn, ja, ko, es, ru, fr, de
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import discord
 from discord import app_commands
@@ -57,16 +57,32 @@ class LanguageCog(commands.Cog, name="Language"):
     def __init__(self, bot: "MusicBot") -> None:
         self.bot = bot
 
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.guild_id is None:
+            if not interaction.response.is_done():
+                await interaction.response.send_message(
+                    "❌ This command can only be used in a server.", ephemeral=True
+                )
+            else:
+                await interaction.followup.send(
+                    "❌ This command can only be used in a server.", ephemeral=True
+                )
+            return False
+        return True
+
     # ── Permission check ──────────────────────────────────────────────────────
 
     async def _check_admin(self, interaction: discord.Interaction) -> bool:
         """Return True if the user is an Administrator or has the DJ role."""
         user = interaction.user
+        guild_id = interaction.guild_id
+        if guild_id is None:
+            return False
         perms = getattr(user, "guild_permissions", None)
         if perms and getattr(perms, "administrator", False):
             return True
         try:
-            cfg = await self.bot.db.get_server_config(interaction.guild_id)
+            cfg = await self.bot.db.get_server_config(guild_id)
             roles = getattr(user, "roles", [])
             if cfg.dj_role_id and any(
                 r.id == cfg.dj_role_id for r in roles
@@ -77,7 +93,7 @@ class LanguageCog(commands.Cog, name="Language"):
 
         # Retrieve current locale for the permission-denied message
         try:
-            current_locale = await get_locale(interaction.guild_id, self.bot.db)
+            current_locale = await get_locale(guild_id, self.bot.db)
         except Exception:
             current_locale = "en"
 
@@ -100,7 +116,8 @@ class LanguageCog(commands.Cog, name="Language"):
     @app_commands.describe(locale="Language to switch to")
     @app_commands.choices(locale=_LANGUAGE_CHOICES)
     async def language(self, interaction: discord.Interaction, locale: str) -> None:
-        if not await self._check_admin(interaction):
+        guild_id = interaction.guild_id
+        if guild_id is None or not await self._check_admin(interaction):
             return
 
         await interaction.response.defer(ephemeral=False)
@@ -115,19 +132,19 @@ class LanguageCog(commands.Cog, name="Language"):
             return
 
         # Persist to DB
-        cfg = await self.bot.db.get_server_config(interaction.guild_id)
+        cfg = await self.bot.db.get_server_config(guild_id)
         cfg.language = locale
         await self.bot.db.save_server_config(cfg)
 
         # Update in-memory cache
-        set_locale_cache(interaction.guild_id, locale)
+        set_locale_cache(guild_id, locale)
 
-        player = self.bot.get_player(interaction.guild_id)
+        player = self.bot.get_player(guild_id)
         if player.now_playing and player.now_playing_msg:
             try:
                 from utils.embeds import now_playing_embed
                 from utils.views import MusicControlView
-                vc = interaction.guild.voice_client if interaction.guild else None
+                vc: Any = interaction.guild.voice_client if interaction.guild else None
                 color = getattr(player, "_cached_base_color", None) or 0x5865F2
                 np_embed = now_playing_embed(
                     player, color, self.bot.user,
@@ -135,13 +152,13 @@ class LanguageCog(commands.Cog, name="Language"):
                     theme=getattr(player, "embed_theme", "classic"),
                     locale=locale,
                 )
-                view = MusicControlView(self.bot, interaction.guild_id)
+                view = MusicControlView(self.bot, guild_id)
                 await player.now_playing_msg.edit(embed=np_embed, view=view)
             except Exception:
                 pass
 
         if hasattr(self.bot, "update_clean_board"):
-            self.bot.track_task(self.bot.update_clean_board(interaction.guild_id))
+            self.bot.track_task(self.bot.update_clean_board(guild_id))
 
         meta = get_locale_meta(locale)
 
@@ -166,7 +183,8 @@ class LanguageCog(commands.Cog, name="Language"):
             value=f"`{locale}`",
             inline=True,
         )
-        embed.set_footer(text=f"Guild: {interaction.guild.name}")
+        guild_name = interaction.guild.name if interaction.guild else "Server"
+        embed.set_footer(text=f"Guild: {guild_name}")
         await interaction.followup.send(embed=embed)
 
     # ── /languageinfo ─────────────────────────────────────────────────────────
@@ -177,8 +195,11 @@ class LanguageCog(commands.Cog, name="Language"):
     )
     async def languageinfo(self, interaction: discord.Interaction) -> None:
         await interaction.response.defer(ephemeral=True)
+        guild_id = interaction.guild_id
+        if guild_id is None:
+            return
 
-        cfg    = await self.bot.db.get_server_config(interaction.guild_id)
+        cfg    = await self.bot.db.get_server_config(guild_id)
         locale = getattr(cfg, "language", "en")
         meta   = get_locale_meta(locale)
 
@@ -202,7 +223,8 @@ class LanguageCog(commands.Cog, name="Language"):
             value=all_locales_str,
             inline=False,
         )
-        embed.set_footer(text=f"Guild: {interaction.guild.name}")
+        guild_name = interaction.guild.name if interaction.guild else "Server"
+        embed.set_footer(text=f"Guild: {guild_name}")
         await interaction.followup.send(embed=embed, ephemeral=True)
 
 

@@ -343,7 +343,7 @@ class QueueCog(commands.Cog, name="Queue"):
             voters=voter_names,
             locale=locale,
         )
-        msg = await interaction.followup.send(embed=embed, view=view)
+        msg = await interaction.followup.send(embed=embed, view=view, wait=True)
         view.set_message(msg)
 
     @app_commands.command(name="voteshuffle", description="Start a vote to shuffle the queue")
@@ -429,7 +429,7 @@ class QueueCog(commands.Cog, name="Queue"):
             voters=voter_names,
             locale=locale,
         )
-        msg = await interaction.followup.send(embed=embed, view=view)
+        msg = await interaction.followup.send(embed=embed, view=view, wait=True)
         view.set_message(msg)
 
     @app_commands.command(name="clear", description="Clear the entire queue")
@@ -542,7 +542,7 @@ class QueueCog(commands.Cog, name="Queue"):
             voters=voter_names,
             locale=locale,
         )
-        msg = await interaction.followup.send(embed=embed, view=view)
+        msg = await interaction.followup.send(embed=embed, view=view, wait=True)
         view.set_message(msg)
 
     @app_commands.command(name="loop", description="Cycle loop mode: Off → Track → Queue")

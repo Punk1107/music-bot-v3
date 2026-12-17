@@ -828,10 +828,16 @@ def decode_pcm_mono_sync(
     sample_rate: int = 8000,
     start_offset: int = 0,
     timeout: float = 8.0,
+    http_headers: Optional[dict] = None,
 ) -> bytes:
     """Decode up to `duration_sec` of 8 kHz mono s16le PCM locally via FFmpeg."""
+    from core.audio import build_ffmpeg_header_args
     cmd = [
         "ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin",
+        "-reconnect", "1",
+        "-reconnect_streamed", "1",
+        "-reconnect_on_http_error", "4xx,5xx",
+        *build_ffmpeg_header_args(http_headers, quote=False),
         "-ss", str(max(0, int(start_offset))),
         "-t", str(max(4, int(duration_sec))),
         "-i", stream_url,
@@ -853,6 +859,7 @@ async def decode_pcm_mono_async(
     sample_rate: int = 8000,
     start_offset: int = 0,
     timeout: float = 8.0,
+    http_headers: Optional[dict] = None,
 ) -> bytes:
     loop = asyncio.get_running_loop()
     return await loop.run_in_executor(
@@ -863,6 +870,7 @@ async def decode_pcm_mono_async(
             sample_rate=sample_rate,
             start_offset=start_offset,
             timeout=timeout,
+            http_headers=http_headers,
         ),
     )
 

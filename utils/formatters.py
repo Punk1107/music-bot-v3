@@ -16,11 +16,12 @@ def format_duration(seconds: int) -> str:
 
 def format_size(n: int) -> str:
     """Format a byte count as a human-readable string."""
+    size = float(n)
     for unit in ("B", "KB", "MB", "GB"):
-        if n < 1024:
-            return f"{n:.1f} {unit}"
-        n /= 1024
-    return f"{n:.1f} TB"
+        if size < 1024:
+            return f"{size:.1f} {unit}"
+        size /= 1024
+    return f"{size:.1f} TB"
 
 
 def make_progress_bar(fraction: float, url: str = "", width: int = 17) -> str:

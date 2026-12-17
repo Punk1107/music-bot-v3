@@ -288,6 +288,7 @@ class PCMChunkAnalyzer:
         duration_sec: int = 10,
         track_duration: int = 0,
         timeout: float = 5.0,
+        http_headers: Optional[dict] = None,
     ) -> Optional[float]:
         """Async non-blocking BPM detection on a 10-second PCM slice."""
         if not stream_url:
@@ -303,6 +304,7 @@ class PCMChunkAnalyzer:
                 sample_rate=8000,
                 start_offset=start_offset,
                 timeout=timeout,
+                http_headers=http_headers,
             ),
         )
         if not pcm:

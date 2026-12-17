@@ -15,7 +15,7 @@ import asyncio
 import logging
 import re
 import time
-from typing import Optional
+from typing import cast, Optional
 
 import yt_dlp
 
@@ -67,7 +67,7 @@ def _run_bc_ytdl(opts: dict, url: str) -> Optional[dict]:
     """Synchronous yt-dlp call — run via run_in_executor."""
     try:
         with yt_dlp.YoutubeDL(opts) as ydl:
-            return ydl.extract_info(url, download=False)
+            return cast(Optional[dict], ydl.extract_info(url, download=False))
     except Exception as exc:
         logger.warning("Bandcamp yt-dlp error: %s", exc)
         return None

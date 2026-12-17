@@ -14,7 +14,7 @@ from __future__ import annotations
 import asyncio
 import datetime
 import logging
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
 import discord
 
@@ -55,7 +55,7 @@ async def seek_to_chapter(
     if not guild:
         return False
 
-    vc: Optional[discord.VoiceClient] = guild.voice_client
+    vc: Any = guild.voice_client
     if not vc or not vc.is_connected():
         logger.warning("seek_to_chapter: no voice client for guild %d", guild_id)
         return False
@@ -100,49 +100,18 @@ async def seek_to_chapter(
         logger.error("seek_to_chapter: no stream URL available")
         return False
 
-    # ── Build FFmpeg options with seek offset ─────────────────────────────────
-    from equalizer.presets import build_equalizer_filter
-    from pan.filter import build_pan_filter, build_stereo_enhance_filter
-    from vocal.filter import build_vocal_filter
-    from spatial.filter import build_spatial_filter
-    from remaster.filter import build_remaster_filter
-    from loudnorm.filter import build_loudnorm_filter
-
-    eq_filter = build_equalizer_filter(getattr(player, "equalizer_bands", None))
-    pan_filter = build_pan_filter(getattr(player, "pan_balance", 0.0))
-    stereo_filter = build_stereo_enhance_filter(getattr(player, "stereo_width", 1.0))
-    vocal_filter = build_vocal_filter(getattr(player, "vocal_mode", None), getattr(player, "vocal_suppression", 100))
-    spatial_filter = build_spatial_filter(getattr(player, "spatial_preset", None))
-    remaster_filter = build_remaster_filter(getattr(player, "remaster", False), getattr(player, "clarity_level", 2))
-    loudnorm_flag = getattr(player, "loudnorm", False)
-    loudnorm_filter = (
-        build_loudnorm_filter(profile=getattr(player, "loudnorm_profile", "broadcast"))
-        if loudnorm_flag else None
-    )
-    gapless_flag = getattr(player, "gapless", False)
+    # ── Build FFmpeg options with seek offset (preserving http_headers & Gen 6.0 DSP) ──
+    from core.audio import build_player_ffmpeg_options, wrap_realtime_audio_source
 
     cfg_server = await bot.db.get_server_config(guild_id)
-
     audio_processor = AudioEffectsProcessor()
-    ffmpeg_opts = audio_processor.build_ffmpeg_options(
-        effects         = player.effects,
-        volume          = 1.0,  # unity volume in filtergraph; PCMVolumeTransformer handles live volume
-        quality         = cfg_server.audio_quality,
-        seek_seconds    = int(target_sec),
-        speed           = player.playback_speed,
-        pitch_semitones = player.pitch_semitones,
-        crossfade_secs  = 0,        # no crossfade on manual seek
-        silence_trim    = player.silence_trim,
-        replay_gain     = player.replay_gain,
-        equalizer_filter= eq_filter,
-        loudnorm        = loudnorm_flag,
-        pan_filter      = pan_filter,
-        stereo_filter   = stereo_filter,
-        vocal_filter    = vocal_filter,
-        spatial_filter  = spatial_filter,
-        remaster_filter = remaster_filter,
-        loudnorm_filter = loudnorm_filter,
-        gapless         = gapless_flag,
+    ffmpeg_opts = build_player_ffmpeg_options(
+        audio_processor,
+        player,
+        cfg_server.audio_quality,
+        track,
+        seek_seconds=int(target_sec),
+        crossfade_secs=0,  # no crossfade on manual seek
     )
 
     before_opts = ffmpeg_opts.get("before_options", "")
@@ -167,7 +136,7 @@ async def seek_to_chapter(
             )
             return
         # Normal end of track → trigger _play_next via MusicCog
-        music_cog = bot.cogs.get("Music")
+        music_cog: Any = bot.cogs.get("Music")
         if music_cog:
             asyncio.run_coroutine_threadsafe(
                 music_cog._play_next(guild_id), bot.loop
@@ -179,14 +148,14 @@ async def seek_to_chapter(
         # Give discord.py a tick to process stop
         await asyncio.sleep(0.15)
 
-    # Step 4: Build and start new source
+    # Step 4: Build and start new source (with PCMVolumeTransformer + Curfew + Gen 6.0 PCM DSP)
     try:
-        source = discord.FFmpegPCMAudio(
+        raw_source = discord.FFmpegPCMAudio(
             stream_url,
             before_options = before_opts,
             options        = after_opts,
         )
-        source = discord.PCMVolumeTransformer(source, volume=player.volume)
+        source = wrap_realtime_audio_source(bot, guild_id, vc, player, raw_source)
         vc.play(source, after=after_seek)
     except Exception as exc:
         logger.error("seek_to_chapter: FFmpeg start failed: %s", exc)
@@ -197,6 +166,8 @@ async def seek_to_chapter(
     # Step 5: Update play_start_time so elapsed/progress is correct
     # Offset back by target_sec so that elapsed_seconds = utcnow - start_time + target_sec
     now = datetime.datetime.now(datetime.timezone.utc)
+    player.total_paused_duration = 0.0
+    player.paused_at = None
     player.play_start_time = now - datetime.timedelta(seconds=target_sec)
 
     # Invalidate cached embed progress step so the NP embed refreshes immediately

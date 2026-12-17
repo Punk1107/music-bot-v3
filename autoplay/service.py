@@ -22,7 +22,7 @@ import logging
 import re
 import time
 from collections import deque
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, Any, Optional
 from urllib.parse import urlparse, parse_qs
 
 import yt_dlp
@@ -37,16 +37,10 @@ logger = logging.getLogger(__name__)
 
 # ── yt-dlp options for Radio Mix extraction ───────────────────────────────────
 
+from core.youtube import build_ytdl_base_opts as _build_ytdl_base_opts
+
 _RELATED_OPTS: dict = {
-    # Inherit common opts (cookies, PO-token, extractor_args) from youtube.py
-    # We replicate only what's needed here to keep the service self-contained.
-    "js_runtimes":       {"node": {}},
-    "remote_components": ["ejs:github"],
-    "extractor_args": {
-        "youtube": {
-            "player_client": ["android", "mweb", "web"],
-        }
-    },
+    **_build_ytdl_base_opts(),
     "format":        config.YTDL_AUDIO_FORMAT,
     "quiet":         True,
     "no_warnings":   True,
@@ -61,15 +55,6 @@ _RELATED_OPTS: dict = {
     "playlist_items": f"2-{config.SMART_AUTOPLAY_FETCH_SIZE + 1}",
     "socket_timeout": 15,
 }
-
-# Inject cookies / PO-Token if configured (mirrors core/youtube.py)
-from core.youtube import resolve_cookie_file as _resolve_cookie_file
-_cookie_file = _resolve_cookie_file()
-if _cookie_file:
-    _RELATED_OPTS["cookiefile"] = _cookie_file
-if config.YTDL_PO_TOKEN:
-    _RELATED_OPTS.setdefault("extractor_args", {}) \
-                 .setdefault("youtube", {})["po_token"] = [config.YTDL_PO_TOKEN]
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -115,6 +100,7 @@ def _entry_to_track(entry: dict) -> Optional[Track]:
     if not title or title in ("[Private video]", "[Deleted video]"):
         return None
     raw_url  = entry.get("url") or entry.get("webpage_url")
+    url: Optional[str]
     if raw_url and not raw_url.startswith(("http://", "https://")):
         url = f"https://www.youtube.com/watch?v={raw_url}"
     else:
@@ -148,7 +134,7 @@ class AutoplayService:
       reset_history(guild_id) -> None
     """
 
-    def __init__(self, youtube: "YouTubeExtractor", intelligence_hub: Optional[object] = None) -> None:
+    def __init__(self, youtube: "YouTubeExtractor", intelligence_hub: Optional[Any] = None) -> None:
         self._youtube = youtube
         self._intelligence = intelligence_hub
         # Per-guild rolling dedup history: {guild_id: deque[video_id or title]}
@@ -253,8 +239,10 @@ class AutoplayService:
 
     @staticmethod
     def _run_ytdl(opts: dict, url: str) -> dict | None:
-        with yt_dlp.YoutubeDL(opts) as ydl:
-            return ydl.extract_info(url, download=False)
+        ydl_cls: Any = yt_dlp.YoutubeDL
+        with ydl_cls(opts) as ydl:
+            info: Any = ydl.extract_info(url, download=False)
+            return dict(info) if isinstance(info, dict) else info
 
     async def _resolve_seed_video_id(self, seed: Track) -> Optional[str]:
         """

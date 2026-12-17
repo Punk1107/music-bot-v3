@@ -27,18 +27,34 @@ class DashboardCog(commands.Cog, name="Dashboard"):
     def __init__(self, bot: "MusicBot") -> None:
         self.bot = bot
 
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.guild_id is None:
+            if not interaction.response.is_done():
+                await interaction.response.send_message(
+                    "❌ This command can only be used in a server.", ephemeral=True
+                )
+            else:
+                await interaction.followup.send(
+                    "❌ This command can only be used in a server.", ephemeral=True
+                )
+            return False
+        return True
+
     @app_commands.command(
         name="dashboard",
         description="Open the local web player and drag-and-drop queue dashboard",
     )
     async def dashboard(self, interaction: discord.Interaction) -> None:
         await interaction.response.defer(ephemeral=True)
+        guild_id = interaction.guild_id
+        if guild_id is None:
+            return
 
         port = config.WEB_PORT
         host = config.WEB_HOST if config.WEB_HOST not in ("0.0.0.0", "") else "localhost"
         url = f"http://{host}:{port}"
 
-        player = self.bot.get_player(interaction.guild_id)
+        player = self.bot.get_player(guild_id)
         now = player.now_playing
 
         status_text = (

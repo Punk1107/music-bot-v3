@@ -62,6 +62,19 @@ class ChaptersCog(commands.Cog, name="Chapters"):
         self.bot      = bot
         self.detector = ChapterDetector()
 
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.guild_id is None:
+            if not interaction.response.is_done():
+                await interaction.response.send_message(
+                    "❌ This command can only be used in a server.", ephemeral=True
+                )
+            else:
+                await interaction.followup.send(
+                    "❌ This command can only be used in a server.", ephemeral=True
+                )
+            return False
+        return True
+
     # ── /chapters ────────────────────────────────────────────────────────────
 
     @app_commands.command(
@@ -145,7 +158,9 @@ class ChaptersCog(commands.Cog, name="Chapters"):
             if silence_detect and src_url:
                 from chapters.detector import detect_silence_chapters
                 chapters = await detect_silence_chapters(
-                    src_url, total_duration=float(track.duration or 0)
+                    src_url,
+                    total_duration=float(track.duration or 0),
+                    http_headers=getattr(track, "http_headers", None),
                 )
 
         # Gen 6.0 Feature 2.7: Auto-segment Intro/Verse/Build-up/Drop/Outro when no YouTube chapters exist

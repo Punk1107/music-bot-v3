@@ -7,7 +7,7 @@ Provides /equalizer and /eq commands with presets, custom gains, reset, and visu
 from __future__ import annotations
 
 import asyncio
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
 import discord
 from discord import app_commands
@@ -36,13 +36,27 @@ class EqualizerCog(commands.Cog, name="Equalizer"):
     def __init__(self, bot: "MusicBot") -> None:
         self.bot = bot
 
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.guild_id is None:
+            if not interaction.response.is_done():
+                await interaction.response.send_message(
+                    "❌ This command can only be used in a server.", ephemeral=True
+                )
+            else:
+                await interaction.followup.send(
+                    "❌ This command can only be used in a server.", ephemeral=True
+                )
+            return False
+        return True
+
     async def _check_permissions(self, interaction: discord.Interaction) -> bool:
         """Verify the user is connected to voice and has DJ/Admin permissions."""
         member = interaction.user
-        if not isinstance(member, discord.Member):
+        guild_id = interaction.guild_id
+        if not isinstance(member, discord.Member) or guild_id is None:
             return False
 
-        locale = await get_locale(interaction.guild_id, self.bot.db)
+        locale = await get_locale(guild_id, self.bot.db)
 
         if not member.voice or not member.voice.channel:
             await interaction.followup.send(
@@ -52,15 +66,15 @@ class EqualizerCog(commands.Cog, name="Equalizer"):
             return False
 
         guild = interaction.guild
-        vc = guild.voice_client if guild else None
+        vc: Any = guild.voice_client if guild else None
         if vc and vc.channel != member.voice.channel:
             await interaction.followup.send(
-                embed=error_embed("Wrong Channel", t("error.wrong_channel", locale, channel=vc.channel.name)),
+                embed=error_embed("Wrong Channel", t("error.wrong_channel", locale, channel=getattr(vc.channel, "name", "voice"))),
                 ephemeral=True,
             )
             return False
 
-        cfg = await self.bot.db.get_server_config(interaction.guild_id)
+        cfg = await self.bot.db.get_server_config(guild_id)
         if not cfg.dj_role_id:
             return True
         if member.guild_permissions.administrator:
@@ -81,7 +95,7 @@ class EqualizerCog(commands.Cog, name="Equalizer"):
         else:
             guild = self.bot.get_guild(guild_id)
             if guild and guild.voice_client:
-                vc = guild.voice_client
+                vc: Any = guild.voice_client
                 if vc.is_playing() or vc.is_paused():
                     vc.stop()
 
@@ -89,10 +103,11 @@ class EqualizerCog(commands.Cog, name="Equalizer"):
 
     async def _apply_preset(self, interaction: discord.Interaction, name: str) -> None:
         await interaction.response.defer(ephemeral=True)
-        if not await self._check_permissions(interaction):
+        guild_id = interaction.guild_id
+        if guild_id is None or not await self._check_permissions(interaction):
             return
 
-        locale = await get_locale(interaction.guild_id, self.bot.db)
+        locale = await get_locale(guild_id, self.bot.db)
         key = name.lower().strip()
         if key not in EQ_PRESETS:
             await interaction.followup.send(
@@ -104,10 +119,10 @@ class EqualizerCog(commands.Cog, name="Equalizer"):
             )
             return
 
-        player = self.bot.get_player(interaction.guild_id)
+        player = self.bot.get_player(guild_id)
         player.equalizer_bands = EQ_PRESETS[key].copy()
         player.equalizer_preset = key
-        self._restart_audio(interaction.guild_id)
+        self._restart_audio(guild_id)
 
         await interaction.followup.send(
             embed=success_embed(
@@ -126,10 +141,11 @@ class EqualizerCog(commands.Cog, name="Equalizer"):
         treble: float,
     ) -> None:
         await interaction.response.defer(ephemeral=True)
-        if not await self._check_permissions(interaction):
+        guild_id = interaction.guild_id
+        if guild_id is None or not await self._check_permissions(interaction):
             return
 
-        locale = await get_locale(interaction.guild_id, self.bot.db)
+        locale = await get_locale(guild_id, self.bot.db)
         for g in (sub_bass, bass, mid, treble):
             if not -10.0 <= g <= 10.0:
                 await interaction.followup.send(
@@ -138,7 +154,7 @@ class EqualizerCog(commands.Cog, name="Equalizer"):
                 )
                 return
 
-        player = self.bot.get_player(interaction.guild_id)
+        player = self.bot.get_player(guild_id)
         player.equalizer_bands = {
             "sub_bass": clamp_gain(sub_bass),
             "bass":     clamp_gain(bass),
@@ -146,7 +162,7 @@ class EqualizerCog(commands.Cog, name="Equalizer"):
             "treble":   clamp_gain(treble),
         }
         player.equalizer_preset = "custom"
-        self._restart_audio(interaction.guild_id)
+        self._restart_audio(guild_id)
 
         await interaction.followup.send(
             embed=success_embed(
@@ -165,14 +181,15 @@ class EqualizerCog(commands.Cog, name="Equalizer"):
 
     async def _reset_eq(self, interaction: discord.Interaction) -> None:
         await interaction.response.defer(ephemeral=True)
-        if not await self._check_permissions(interaction):
+        guild_id = interaction.guild_id
+        if guild_id is None or not await self._check_permissions(interaction):
             return
 
-        locale = await get_locale(interaction.guild_id, self.bot.db)
-        player = self.bot.get_player(interaction.guild_id)
+        locale = await get_locale(guild_id, self.bot.db)
+        player = self.bot.get_player(guild_id)
         player.equalizer_bands = {}
         player.equalizer_preset = None
-        self._restart_audio(interaction.guild_id)
+        self._restart_audio(guild_id)
 
         await interaction.followup.send(
             embed=success_embed("Equalizer", t("equalizer.reset", locale)),
@@ -181,7 +198,10 @@ class EqualizerCog(commands.Cog, name="Equalizer"):
 
     async def _show_eq(self, interaction: discord.Interaction) -> None:
         await interaction.response.defer(ephemeral=True)
-        player = self.bot.get_player(interaction.guild_id)
+        guild_id = interaction.guild_id
+        if guild_id is None:
+            return
+        player = self.bot.get_player(guild_id)
         preset_label = (player.equalizer_preset or "Flat").capitalize()
         bands = player.equalizer_bands or {}
 
@@ -255,7 +275,8 @@ class EqualizerCog(commands.Cog, name="Equalizer"):
     ])
     async def eq_10band(self, interaction: discord.Interaction, preset: str) -> None:
         await interaction.response.defer(ephemeral=True)
-        if not await self._check_permissions(interaction):
+        guild_id = interaction.guild_id
+        if guild_id is None or not await self._check_permissions(interaction):
             return
         from dsp.filters import EQ10_PRESETS
         key = preset.lower().strip()
@@ -265,14 +286,14 @@ class EqualizerCog(commands.Cog, name="Equalizer"):
                 ephemeral=True,
             )
             return
-        player = self.bot.get_player(interaction.guild_id)
+        player = self.bot.get_player(guild_id)
         if key == "studio_flat":
             player.dsp.eq10_bands = {}
             player.dsp.eq10_preset = None
         else:
             player.dsp.eq10_bands = dict(EQ10_PRESETS[key])
             player.dsp.eq10_preset = key
-        self._restart_audio(interaction.guild_id)
+        self._restart_audio(guild_id)
         await interaction.followup.send(
             embed=success_embed("10-Band Studio EQ", f"Applied ISO 10-Band preset: **`{key}`** (use `/dsp eq10` for per-band gain & Q)."),
             ephemeral=True,

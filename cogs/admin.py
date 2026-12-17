@@ -33,7 +33,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-def _is_admin(member: discord.Member) -> bool:
+def _is_admin(member: discord.abc.User) -> bool:
     perms = getattr(member, "guild_permissions", None)
     return bool(perms and perms.administrator)
 
@@ -43,6 +43,19 @@ class AdminCog(commands.Cog, name="Admin"):
 
     def __init__(self, bot: "MusicBot") -> None:
         self.bot = bot
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.guild_id is None:
+            if not interaction.response.is_done():
+                await interaction.response.send_message(
+                    "❌ This command can only be used in a server.", ephemeral=True
+                )
+            else:
+                await interaction.followup.send(
+                    "❌ This command can only be used in a server.", ephemeral=True
+                )
+            return False
+        return True
 
     # ── /djset ────────────────────────────────────────────────────────────────
 

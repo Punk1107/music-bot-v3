@@ -151,6 +151,16 @@ if getattr(config, "YTDL_PROXY", "").strip():
     _COMMON_OPTS["proxy"] = config.YTDL_PROXY.strip()
     logger.info("yt-dlp: proxy configured")
 
+
+def build_ytdl_base_opts() -> dict[str, Any]:
+    """
+    Return a fresh copy of shared yt-dlp extractor options (safe player_client
+    list excluding android/android_vr/visionos, deno+node JS runtimes, ejs:github,
+    resolved cookiefile, PO-Token, and optional proxy) for auxiliary extractors
+    such as autoplay, chapters, and lyrics.
+    """
+    return copy.deepcopy(_COMMON_OPTS)
+
 _META_OPTS: dict = {
     **_COMMON_OPTS,
     "format":             _SAFE_AUDIO_FORMAT,
