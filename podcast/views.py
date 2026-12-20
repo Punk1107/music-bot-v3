@@ -104,13 +104,36 @@ class LongFormResumeView(discord.ui.View):
             return False
         vc = await music_cog._ensure_voice(interaction)
         if not vc or player is None:
+            self._already_notified = True
             return False
+
+        # Require DJ/Admin permission before interrupting another active track
+        if (vc.is_playing() or vc.is_paused()) and isinstance(interaction.user, discord.Member):
+            if not interaction.user.guild_permissions.administrator and hasattr(self.bot, "db") and self.bot.db:
+                try:
+                    cfg = await self.bot.db.get_server_config(self.guild_id)
+                    if getattr(cfg, "dj_role_id", None):
+                        if not any(r.id == cfg.dj_role_id for r in interaction.user.roles):
+                            await interaction.followup.send(
+                                "❌ DJ role required to interrupt the currently playing track.",
+                                ephemeral=True,
+                            )
+                            self._already_notified = True
+                            return False
+                except Exception:
+                    pass
+
         from models.track import Track
+        is_direct_audio = not any(
+            host in (self.track_url or "").lower()
+            for host in ("youtube.com", "youtu.be", "soundcloud.com", "bandcamp.com", "spotify.com")
+        )
         tr = Track(
             title=self.title,
             url=self.track_url,
             requested_by_id=interaction.user.id,
             requested_by_name=interaction.user.display_name,
+            stream_url_cache=self.track_url if is_direct_audio else None,
         )
         tr._resume_offset = target_pos
         await player.enqueue_next(tr)
@@ -124,6 +147,7 @@ class LongFormResumeView(discord.ui.View):
     @discord.ui.button(label="Resume", style=discord.ButtonStyle.success, emoji="▶")
     async def resume_btn(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
         await interaction.response.defer(ephemeral=True)
+        self._already_notified = False
         ok = await self._seek_or_enqueue(interaction, self.position_sec)
         if ok:
             await interaction.followup.send(
@@ -131,7 +155,7 @@ class LongFormResumeView(discord.ui.View):
                 ephemeral=True,
             )
             self.stop()
-        else:
+        elif not self._already_notified:
             await interaction.followup.send(
                 f"❌ Could not resume **{truncate(self.title, 60)}** — please join a voice channel first.",
                 ephemeral=True,
@@ -140,6 +164,7 @@ class LongFormResumeView(discord.ui.View):
     @discord.ui.button(label="Restart", style=discord.ButtonStyle.secondary, emoji="⏮")
     async def restart_btn(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
         await interaction.response.defer(ephemeral=True)
+        self._already_notified = False
         ok = await self._seek_or_enqueue(interaction, 0)
         if ok:
             if hasattr(self.bot, "db") and hasattr(self.bot.db, "clear_longform_checkpoint"):
@@ -149,7 +174,7 @@ class LongFormResumeView(discord.ui.View):
                 ephemeral=True,
             )
             self.stop()
-        else:
+        elif not self._already_notified:
             await interaction.followup.send(
                 f"❌ Could not restart **{truncate(self.title, 60)}** — please join a voice channel first.",
                 ephemeral=True,

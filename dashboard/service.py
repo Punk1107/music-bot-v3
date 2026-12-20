@@ -41,6 +41,8 @@ class DashboardService:
     def get_automation_store(self, guild_id: int):
         from dashboard.audio_visuals import GuildAutomationCurves
         if guild_id not in self._automation:
+            if len(self._automation) >= 512 and self.bot.get_guild(guild_id) is None:
+                return GuildAutomationCurves()
             self._automation[guild_id] = GuildAutomationCurves()
         return self._automation[guild_id]
 
@@ -73,8 +75,9 @@ class DashboardService:
     def get_all_guilds(self) -> list[dict]:
         """Return list of all guilds the bot is currently in."""
         result = []
+        players_map = getattr(self.bot, "_players", None)
         for guild in self.bot.guilds:
-            player = self.bot.get_player(guild.id)
+            player = players_map.get(guild.id) if isinstance(players_map, dict) else self.bot.get_player(guild.id)
             vc: Optional[discord.VoiceClient] = guild.voice_client
             result.append(
                 {
@@ -83,8 +86,8 @@ class DashboardService:
                     "icon": str(guild.icon.url) if guild.icon else None,
                     "voice_connected": bool(vc and vc.is_connected()),
                     "voice_channel": vc.channel.name if (vc and vc.channel) else None,
-                    "active": bool(player.now_playing),
-                    "queue_size": len(player),
+                    "active": bool(player and player.now_playing),
+                    "queue_size": len(player) if player else 0,
                 }
             )
         return result
@@ -92,6 +95,25 @@ class DashboardService:
     def get_guild_state(self, guild_id: int) -> dict:
         """Return a complete state snapshot for a single guild."""
         guild = self.bot.get_guild(guild_id)
+        players_map = getattr(self.bot, "_players", None)
+        if guild is None and isinstance(players_map, dict) and guild_id not in players_map:
+            return {
+                "guild_id": str(guild_id),
+                "guild_name": f"Guild {guild_id}",
+                "voice_connected": False,
+                "voice_channel": None,
+                "is_playing": False,
+                "is_paused": False,
+                "now_playing": None,
+                "queue": [],
+                "queue_size": 0,
+                "volume": 100,
+                "loop_mode": "off",
+                "effects": [],
+                "equalizer_bands": {},
+                "equalizer_preset": "flat",
+                "error": "guild_not_found",
+            }
         player = self.bot.get_player(guild_id)
         vc: Optional[discord.VoiceClient] = guild.voice_client if guild else None
 
@@ -324,6 +346,14 @@ class DashboardService:
         Adjust volume (0-200% or 0.0-2.0).
         Applies immediately to PCMVolumeTransformer if available.
         """
+        import math
+        try:
+            volume = float(volume)
+        except (TypeError, ValueError):
+            return {"success": False, "error": "Invalid volume value"}
+        if not math.isfinite(volume):
+            return {"success": False, "error": "Volume must be a finite number"}
+
         player = self.bot.get_player(guild_id)
 
         # Allow 0-200 or 0.0-2.0
@@ -690,11 +720,16 @@ class DashboardService:
                         "success": False,
                         "error": f"Unknown preset: {preset}. Choose from {list(EQ_PRESETS.keys())}",
                     }
-        elif bands:
+        elif bands is not None:
+            if not isinstance(bands, dict):
+                return {"success": False, "error": "Invalid 'bands' payload; expected object"}
             new_bands = {}
             for band_key in ("sub_bass", "bass", "mid", "treble"):
                 if band_key in bands:
-                    new_bands[band_key] = clamp_gain(bands[band_key])
+                    try:
+                        new_bands[band_key] = clamp_gain(float(bands[band_key]))
+                    except (TypeError, ValueError):
+                        return {"success": False, "error": f"Invalid gain value for '{band_key}'"}
                 else:
                     new_bands[band_key] = (
                         player.equalizer_bands.get(band_key, 0.0)
@@ -755,9 +790,13 @@ class DashboardService:
             return {"success": False, "error": f"'{name_clean}' is a reserved built-in preset"}
 
         cfg = await self.bot.db.get_server_config(guild_id)
+        if cfg is None:
+            return {"success": False, "error": "Server configuration unavailable"}
         player = self.bot.get_player(guild_id)
 
-        if settings:
+        if settings is not None:
+            if not isinstance(settings, dict):
+                return {"success": False, "error": "Invalid 'settings' payload; expected object"}
             preset_data = dict(settings)
         else:
             quality_val = (
@@ -807,7 +846,7 @@ class DashboardService:
                 src.volume = player.volume
 
         # Apply equalizer bands if present in preset
-        if "equalizer_bands" in preset:
+        if isinstance(preset.get("equalizer_bands"), dict):
             player.equalizer_bands = preset["equalizer_bands"].copy()
             player.equalizer_preset = preset.get("equalizer_preset", "custom")
 
@@ -950,8 +989,9 @@ class DashboardService:
     def get_telemetry(self, guild_id: int) -> dict:
         """Features 5.7 & 5.10: Live CQT musical spectrum + ITU-R BS.1770 LUFS + Lissajous XY."""
         from dashboard.audio_visuals import cqt_bin_labels
-        player = self.bot.get_player(guild_id)
-        dsp = getattr(player, "dsp", None)
+        players_map = getattr(self.bot, "_players", None)
+        player = players_map.get(guild_id) if isinstance(players_map, dict) else self.bot.get_player(guild_id)
+        dsp = getattr(player, "dsp", None) if player is not None else None
         lufs = (
             dict(dsp.last_lufs)
             if (dsp is not None and isinstance(getattr(dsp, "last_lufs", None), dict))

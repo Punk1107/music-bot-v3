@@ -311,9 +311,11 @@ class HoltWintersForecaster:
         self.trend: float = 0.0
         self.seasonals: List[float] = [0.0] * self.m
         self._fitted: bool = False
+        self._n_obs: int = 0
 
     def fit(self, series: Sequence[float]) -> "HoltWintersForecaster":
         y = [float(v) for v in series]
+        self._n_obs = len(y)
         if len(y) < self.m:
             self.level = sum(y) / max(1, len(y))
             self.trend = 0.0
@@ -343,7 +345,7 @@ class HoltWintersForecaster:
     def forecast(self, steps: int = 1) -> List[float]:
         out: List[float] = []
         for h in range(1, max(1, int(steps)) + 1):
-            s = self.seasonals[(h - 1) % self.m]
+            s = self.seasonals[(self._n_obs + h - 1) % self.m]
             out.append(round(self.level + h * self.trend + s, 4))
         return out
 
@@ -410,6 +412,8 @@ def pca_jacobi(
     if n == 0:
         return ([], [])
     d = len(vectors[0])
+    if d == 0:
+        return ([[] for _ in vectors], [])
     k = max(1, min(d, int(n_components)))
     means = [sum(float(row[j]) for row in vectors) / float(n) for j in range(d)]
     xc = [[float(row[j]) - means[j] for j in range(d)] for row in vectors]

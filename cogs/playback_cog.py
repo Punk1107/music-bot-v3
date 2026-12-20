@@ -70,16 +70,21 @@ class PlaybackCog(commands.Cog, name="Playback"):
         await interaction.followup.send(embed=dj_required_embed(interaction), ephemeral=True)
         return False
 
-    def _restart_audio(self, guild_id: int) -> None:
+    def _restart_audio(self, guild_id: int, position: Optional[int] = None) -> None:
         """
         Seamlessly hot-reload FFmpeg with updated options at the current position.
         """
         import asyncio
         if hasattr(self.bot, "seek") and self.bot.seek:
+            coro = (
+                self.bot.seek.hot_reload(guild_id, position=position)
+                if position is not None
+                else self.bot.seek.hot_reload(guild_id)
+            )
             if hasattr(self.bot, "track_task"):
-                self.bot.track_task(self.bot.seek.hot_reload(guild_id), name=f"playback_hot_reload_{guild_id}")
+                self.bot.track_task(coro, name=f"playback_hot_reload_{guild_id}")
             else:
-                asyncio.create_task(self.bot.seek.hot_reload(guild_id))
+                asyncio.create_task(coro)
         else:
             guild = self.bot.get_guild(guild_id)
             if not guild:
@@ -108,10 +113,11 @@ class PlaybackCog(commands.Cog, name="Playback"):
         locale = await get_locale(guild_id, self.bot.db)
         player = self.bot.get_player(guild_id)
         old    = player.playback_speed
+        current_pos = player.elapsed_seconds
         player.playback_speed = rate
 
         if abs(rate - old) > 0.001:
-            self._restart_audio(guild_id)
+            self._restart_audio(guild_id, position=current_pos)
 
         emoji = "🐢" if rate < 1.0 else ("🚀" if rate > 1.0 else "▶️")
         embed = discord.Embed(

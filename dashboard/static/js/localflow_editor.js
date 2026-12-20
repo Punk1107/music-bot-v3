@@ -167,6 +167,7 @@
         if (hit) {
           this.pushUndo();
           this.dragNode = hit;
+          this.dragOffset = [wx - hit.x, wy - hit.y];
         } else {
           this.panning = true;
         }
@@ -180,8 +181,10 @@
         const dy = sy - this.lastMouse[1];
         this.lastMouse = [sx, sy];
         if (this.dragNode) {
-          this.dragNode.x = Math.round((this.dragNode.x + dx / this.scale) / this.gridSize) * this.gridSize;
-          this.dragNode.y = Math.round((this.dragNode.y + dy / this.scale) / this.gridSize) * this.gridSize;
+          const [wx, wy] = this.screenToWorld(sx, sy);
+          const off = this.dragOffset || [0, 0];
+          this.dragNode.x = Math.round((wx - off[0]) / this.gridSize) * this.gridSize;
+          this.dragNode.y = Math.round((wy - off[1]) / this.gridSize) * this.gridSize;
           this.render();
         } else if (this.panning) {
           this.tx += dx;

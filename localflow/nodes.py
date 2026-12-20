@@ -19,6 +19,7 @@ Implements:
 
 from __future__ import annotations
 
+import asyncio
 import csv
 import hashlib
 import io
@@ -379,11 +380,13 @@ async def execute_node(
         res = run_etl_node("filter", arr, {"expr": params.get("condition", "True")}, eval_ctx)
         return res, "out"
 
-    # 8.9 / 8.25 RegexExtractor & RegexRouter
+    # 8.9 / 8.25 RegexExtractor & RegexRouter (ReDoS-hardened + offloaded to thread)
     if nt in ("RegexExtractor", "RegexRouter"):
         pattern = str(params.get("pattern", ""))
-        text = str(SafeExpressionEvaluator.render_template(params.get("text", ""), eval_ctx))
-        m = re.search(pattern, text)
+        if len(pattern) > 200 or re.search(r"\([^)]*[+*?][^)]*\)[+*?{]", pattern):
+            raise ValueError("Regex pattern rejected (too long or unsafe nested quantifier)")
+        text = str(SafeExpressionEvaluator.render_template(params.get("text", ""), eval_ctx))[:4096]
+        m = await asyncio.to_thread(re.search, pattern, text)
         if not m:
             return {"matched": False, "groups": {}}, "false"
         return {"matched": True, "groups": m.groupdict(), "match": m.group(0)}, "true"

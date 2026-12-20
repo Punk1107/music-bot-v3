@@ -59,20 +59,21 @@ class PodcastCog(commands.Cog, name="Podcast"):
             await interaction.followup.send("Music system unavailable.", ephemeral=True)
             return
 
+        from core.validator import validate_url
+        ep_safe, ep_reason = await validate_url(episode.audio_url, getattr(self.bot, "http_session", None))
+        if not ep_safe:
+            await interaction.followup.send(
+                embed=error_embed("Blocked URL", ep_reason or "Episode audio URL is not allowed."),
+                ephemeral=True,
+            )
+            return
+
         vc = await music_cog._ensure_voice(interaction)
         if not vc:
             return
 
         locale = await get_locale(interaction.guild_id, self.bot.db)
         player = self.bot.get_player(interaction.guild_id)
-
-        # Check per-user queue limit
-        if player.per_user_limit > 0 and player.user_track_count(interaction.user.id) >= player.per_user_limit:
-            await interaction.followup.send(
-                embed=error_embed("Queue Limit", t("queue.user_limit_exceeded", locale, limit=player.per_user_limit)),
-                ephemeral=True,
-            )
-            return
 
         track = Track(
             title=f"🎙️ {episode.title}",
@@ -84,6 +85,17 @@ class PodcastCog(commands.Cog, name="Podcast"):
             requested_by_name=interaction.user.display_name,
             stream_url_cache=episode.audio_url,  # Direct MP3 stream bypass
         )
+
+        import inspect
+        if inspect.iscoroutinefunction(getattr(music_cog, "check_enqueue_guards", None)):
+            if not await music_cog.check_enqueue_guards(interaction, [track], locale=locale):
+                return
+        elif player.per_user_limit > 0 and player.user_track_count(interaction.user.id) >= player.per_user_limit:
+            await interaction.followup.send(
+                embed=error_embed("Queue Limit", t("queue.user_limit_exceeded", locale, limit=player.per_user_limit)),
+                ephemeral=True,
+            )
+            return
 
         await player.enqueue(track)
         if player.queue_mode == "fair":
@@ -127,6 +139,14 @@ class PodcastCog(commands.Cog, name="Podcast"):
         if not clean_url.startswith(("http://", "https://")):
             await interaction.followup.send(
                 embed=error_embed("Invalid URL", t("podcast.parse_error", locale)),
+                ephemeral=True,
+            )
+            return
+        from core.validator import validate_url
+        is_safe, reason = await validate_url(clean_url, getattr(self.bot, "http_session", None))
+        if not is_safe:
+            await interaction.followup.send(
+                embed=error_embed("Blocked URL", reason or t("podcast.parse_error", locale)),
                 ephemeral=True,
             )
             return
@@ -185,6 +205,14 @@ class PodcastCog(commands.Cog, name="Podcast"):
                 ephemeral=True,
             )
             return
+        from core.validator import validate_url
+        is_safe, reason = await validate_url(clean_url, getattr(self.bot, "http_session", None))
+        if not is_safe:
+            await interaction.followup.send(
+                embed=error_embed("Blocked URL", reason or t("podcast.parse_error", locale)),
+                ephemeral=True,
+            )
+            return
 
         show = await fetch_and_parse_podcast(self.bot.http_session, clean_url)
         if not show:
@@ -202,7 +230,7 @@ class PodcastCog(commands.Cog, name="Podcast"):
             return
 
         embed = discord.Embed(
-            title=f"🎙️ {show.title}",
+            title=f"🎙️ {truncate(show.title, 250)}",
             description=truncate(show.description, 300) + f"\n\n**Found {len(show.episodes)} episodes.** Pick an episode below to start playing:",
             color=0x9B59B6,
         )

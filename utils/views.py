@@ -139,8 +139,8 @@ class MusicControlView(discord.ui.View):
                     child.style = discord.ButtonStyle.secondary
                 child.disabled = not is_playing
 
-    async def _check(self, interaction: discord.Interaction) -> bool:
-        """Verify user is in the same voice channel."""
+    async def _check(self, interaction: discord.Interaction, require_dj: bool = True) -> bool:
+        """Verify user is in the same voice channel (and has DJ role when configured)."""
         locale = get_locale_sync(self.guild_id)
         vc = self._vc(interaction)
         if not vc:
@@ -158,6 +158,17 @@ class MusicControlView(discord.ui.View):
                 embed=error_embed(t("title.wrong_channel", locale), t("error.wrong_channel", locale, channel=getattr(vc.channel, "name", "voice"))), ephemeral=True
             )
             return False
+        if require_dj and isinstance(interaction.user, discord.Member):
+            if not interaction.user.guild_permissions.administrator and hasattr(self.bot, "db") and self.bot.db:
+                try:
+                    cfg = await self.bot.db.get_server_config(self.guild_id)
+                    if getattr(cfg, "dj_role_id", None):
+                        if not any(r.id == cfg.dj_role_id for r in interaction.user.roles):
+                            from utils.error_handler import dj_required_embed
+                            await interaction.response.send_message(embed=dj_required_embed(locale), ephemeral=True)
+                            return False
+                except Exception:
+                    pass
         return True
 
     async def _refresh_message(self, interaction: discord.Interaction) -> None:
@@ -412,7 +423,7 @@ class MusicControlView(discord.ui.View):
 
         track = player.now_playing
         dm_embed = discord.Embed(
-            title=f"🎵 {track.title}",
+            title=f"🎵 {truncate(track.title, 250)}",
             url=track.url,
             color=0x1DB954,
         )

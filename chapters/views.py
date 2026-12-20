@@ -78,6 +78,18 @@ class ChapterSelect(discord.ui.Select):
             )
             return
 
+        if not member.guild_permissions.administrator and hasattr(self.bot, "db") and self.bot.db:
+            try:
+                cfg = await self.bot.db.get_server_config(self.guild_id)
+                if getattr(cfg, "dj_role_id", None) and not any(r.id == cfg.dj_role_id for r in member.roles):
+                    await interaction.followup.send(
+                        embed=error_embed("DJ Required", t("error.dj_required", locale)),
+                        ephemeral=True,
+                    )
+                    return
+            except Exception:
+                pass
+
         chapter = self._chapters_map.get(self.values[0])
         if not chapter:
             await interaction.followup.send(
@@ -225,7 +237,8 @@ def build_chapters_embed(
     lines: list[str] = []
     for ch in display:
         marker = "▶ " if ch.index - 1 == current_ch_idx else "   "
-        line   = f"{marker}**{ch.index}.** `[{ch.start_str}]` {discord.utils.escape_markdown(ch.title)}"
+        safe_title = discord.utils.escape_markdown(ch.title[:80])
+        line   = f"{marker}**{ch.index}.** `[{ch.start_str}]` {safe_title}"
         if ch.index - 1 == current_ch_idx:
             line += "  ← *current*"
         lines.append(line)
@@ -233,6 +246,7 @@ def build_chapters_embed(
     if len(chapters) > 20:
         lines.append(f"*…and {len(chapters) - 20} more — use the dropdown below*")
 
-    embed.description = "\n".join(lines)
+    desc = "\n".join(lines)
+    embed.description = desc if len(desc) <= 4096 else desc[:4093] + "..."
     embed.set_footer(text=f"{len(chapters)} chapters total • Use the dropdown to jump")
     return embed

@@ -12,7 +12,9 @@ import array
 import asyncio
 import math
 import random
+import functools
 import struct
+import threading
 from collections import deque
 from typing import Optional, Sequence
 
@@ -36,9 +38,13 @@ SOUNDBOARD_PRESETS: tuple[str, ...] = (
 def synthesize_sfx_pcm(sfx_name: str, sample_rate: int = PCM_SAMPLE_RATE) -> bytes:
     """
     Synthesize 16-bit stereo PCM bytes for crowd soundboard overlays purely via math
-    (zero external audio files).
+    (zero external audio files). Cached per preset + sample rate.
     """
-    key = sfx_name.lower().strip()
+    return _synthesize_sfx_pcm_cached(sfx_name.lower().strip(), int(sample_rate))
+
+
+@functools.lru_cache(maxsize=16)
+def _synthesize_sfx_pcm_cached(key: str, sample_rate: int = PCM_SAMPLE_RATE) -> bytes:
     if key == "ding":
         dur = 0.45
         n = int(sample_rate * dur)
@@ -204,6 +210,7 @@ class GuildBroadcaster:
         self.station_name = station_name
         self.active: bool = False
         self._subscribers: set[asyncio.Queue[bytes]] = set()
+        self._sub_lock = threading.Lock()
         self._loop: Optional[asyncio.AbstractEventLoop] = None
 
     def start(self, station_name: Optional[str] = None, loop: Optional[asyncio.AbstractEventLoop] = None) -> None:
@@ -214,7 +221,10 @@ class GuildBroadcaster:
 
     def stop(self) -> None:
         self.active = False
-        for q in list(self._subscribers):
+        with self._sub_lock:
+            subs = list(self._subscribers)
+            self._subscribers.clear()
+        for q in subs:
             try:
                 if self._loop and self._loop.is_running():
                     self._loop.call_soon_threadsafe(self._enqueue_drop_oldest, q, b"")
@@ -222,29 +232,36 @@ class GuildBroadcaster:
                     self._enqueue_drop_oldest(q, b"")
             except Exception:
                 pass
-        self._subscribers.clear()
 
     def subscribe(self) -> asyncio.Queue[bytes]:
         q: asyncio.Queue[bytes] = asyncio.Queue(maxsize=64)
-        self._subscribers.add(q)
+        with self._sub_lock:
+            self._subscribers.add(q)
         return q
 
     def unsubscribe(self, q: asyncio.Queue[bytes]) -> None:
-        self._subscribers.discard(q)
+        with self._sub_lock:
+            self._subscribers.discard(q)
 
     @property
     def listener_count(self) -> int:
-        return len(self._subscribers)
+        with self._sub_lock:
+            return len(self._subscribers)
 
     def push_pcm(self, pcm_bytes: bytes) -> None:
         """Thread-safe non-blocking PCM push from discord.py audio player thread."""
-        if not self.active or not self._subscribers or not pcm_bytes:
+        if not self.active or not pcm_bytes:
             return
-        for q in list(self._subscribers):
+        with self._sub_lock:
+            if not self._subscribers:
+                return
+            subs = list(self._subscribers)
+        loop = self._loop
+        for q in subs:
             try:
-                if self._loop and self._loop.is_running():
-                    self._loop.call_soon_threadsafe(self._enqueue_drop_oldest, q, pcm_bytes)
-                else:
+                if loop and loop.is_running():
+                    loop.call_soon_threadsafe(self._enqueue_drop_oldest, q, pcm_bytes)
+                elif loop is None:
                     self._enqueue_drop_oldest(q, pcm_bytes)
             except Exception:
                 pass

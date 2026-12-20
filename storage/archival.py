@@ -40,6 +40,7 @@ class RecordingSession:
     # Per-SSRC time-aligned PCM buffers (48kHz stereo 16-bit LE)
     ssrc_buffers: Dict[int, bytearray] = field(default_factory=dict)
     ssrc_offsets: Dict[int, float] = field(default_factory=dict)
+    max_bytes_per_ssrc: int = 64 * 1024 * 1024  # 64 MiB cap (~5.5 min stereo 48kHz PCM)
 
     def ingest_packet(self, ssrc: int, pcm_bytes: bytes, now: Optional[float] = None) -> None:
         if not self.active or not pcm_bytes:
@@ -48,7 +49,11 @@ class RecordingSession:
         if ssrc not in self.ssrc_buffers:
             self.ssrc_buffers[ssrc] = bytearray()
             self.ssrc_offsets[ssrc] = max(0.0, t - self.started_at)
-        self.ssrc_buffers[ssrc].extend(pcm_bytes)
+        buf = self.ssrc_buffers[ssrc]
+        remaining = self.max_bytes_per_ssrc - len(buf)
+        if remaining <= 0:
+            return
+        buf.extend(pcm_bytes[:remaining])
 
 
 class VoiceSessionRecorder:
@@ -87,7 +92,8 @@ class VoiceSessionRecorder:
                 continue
             raw_path = out_dir / f"rec_{ts}_ssrc_{ssrc}.pcm"
             target_path = out_dir / f"rec_{ts}_ssrc_{ssrc}.{session.format_ext}"
-            raw_path.write_bytes(bytes(buf))
+            with open(raw_path, "wb") as rf:
+                rf.write(buf)
             try:
                 codec = "flac" if session.format_ext == "flac" else "libmp3lame"
                 proc = subprocess.run(
@@ -219,14 +225,19 @@ class BackupManager:
 
 # ── 6.9 Portable Encrypted Server Bundle (.mbotpkg) ──────────────────────────
 
-def _xor_keystream(data: bytes, passphrase: str, salt: bytes) -> bytes:
-    """Zero-dependency PBKDF2-HMAC-SHA256 + counter-mode SHA-256 keystream cipher."""
-    master = hashlib.pbkdf2_hmac("sha256", passphrase.encode("utf-8"), salt, 100_000, dklen=32)
+def _derive_mbotpkg_keys(passphrase: str, salt: bytes) -> Tuple[bytes, bytes]:
+    """Derive independent 32-byte encryption and 32-byte HMAC keys via PBKDF2-HMAC-SHA256."""
+    dk = hashlib.pbkdf2_hmac("sha256", passphrase.encode("utf-8"), salt, 100_000, dklen=64)
+    return dk[:32], dk[32:]
+
+
+def _xor_keystream_raw(data: bytes, enc_key: bytes) -> bytes:
+    """Counter-mode SHA-256 keystream cipher using a 32-byte encryption key."""
     out = bytearray(len(data))
     block_idx = 0
     pos = 0
     while pos < len(data):
-        ks = hashlib.sha256(master + block_idx.to_bytes(4, "big")).digest()
+        ks = hashlib.sha256(enc_key + block_idx.to_bytes(4, "big")).digest()
         chunk = data[pos : pos + 32]
         for i, b in enumerate(chunk):
             out[pos + i] = b ^ ks[i]
@@ -235,26 +246,45 @@ def _xor_keystream(data: bytes, passphrase: str, salt: bytes) -> bytes:
     return bytes(out)
 
 
+def _xor_keystream(data: bytes, passphrase: str, salt: bytes) -> bytes:
+    """Zero-dependency PBKDF2-HMAC-SHA256 + counter-mode SHA-256 keystream cipher."""
+    master = hashlib.pbkdf2_hmac("sha256", passphrase.encode("utf-8"), salt, 100_000, dklen=32)
+    return _xor_keystream_raw(data, master)
+
+
 def export_mbotpkg(bundle_data: dict, passphrase: Optional[str] = None) -> bytes:
     """
     Feature 6.9: Pack guild configs, playlists, favorites, bookmarks, presets,
-    and themes into a single SHA-256 verified ZIP/JSON `.mbotpkg` archive.
+    and themes into a single authenticated ZIP/JSON `.mbotpkg` archive.
+    Encrypted packages use Encrypt-then-MAC (HMAC-SHA256 over salt + ciphertext)
+    without exposing plaintext SHA-256 in the manifest.
     """
     raw_json = json.dumps(bundle_data, sort_keys=True, ensure_ascii=False, indent=2).encode("utf-8")
-    payload_sha = hashlib.sha256(raw_json).hexdigest()
-
     encrypted = bool(passphrase)
     salt = os.urandom(16) if encrypted else b""
-    stored_bytes = _xor_keystream(raw_json, passphrase, salt) if encrypted and passphrase else raw_json
 
-    manifest = {
-        "format": "mbotpkg",
-        "version": 1,
-        "encrypted": encrypted,
-        "salt_hex": salt.hex(),
-        "payload_sha256": payload_sha,
-        "created_at": datetime.now(timezone.utc).isoformat(),
-    }
+    if encrypted and passphrase:
+        enc_key, mac_key = _derive_mbotpkg_keys(passphrase, salt)
+        stored_bytes = _xor_keystream_raw(raw_json, enc_key)
+        mac_hex = hmac.new(mac_key, salt + stored_bytes, hashlib.sha256).hexdigest()
+        manifest: Dict[str, Any] = {
+            "format": "mbotpkg",
+            "version": 2,
+            "encrypted": True,
+            "salt_hex": salt.hex(),
+            "hmac_sha256": mac_hex,
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        }
+    else:
+        stored_bytes = raw_json
+        manifest = {
+            "format": "mbotpkg",
+            "version": 2,
+            "encrypted": False,
+            "salt_hex": "",
+            "payload_sha256": hashlib.sha256(raw_json).hexdigest(),
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        }
 
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
@@ -264,7 +294,7 @@ def export_mbotpkg(bundle_data: dict, passphrase: Optional[str] = None) -> bytes
 
 
 def import_mbotpkg(pkg_bytes: bytes, passphrase: Optional[str] = None) -> Tuple[bool, Optional[dict], str]:
-    """Verify SHA-256 integrity, optionally decrypt, and unpack a `.mbotpkg` bundle (ZIP-bomb safe)."""
+    """Verify HMAC-SHA256 / SHA-256 integrity, optionally decrypt, and unpack a `.mbotpkg` bundle (ZIP-bomb safe)."""
     max_uncompressed = 20 * 1024 * 1024  # 20 MiB cap
     try:
         with zipfile.ZipFile(io.BytesIO(pkg_bytes), "r") as zf:
@@ -294,14 +324,26 @@ def import_mbotpkg(pkg_bytes: bytes, passphrase: Optional[str] = None) -> Tuple[
             salt = bytes.fromhex(str(manifest.get("salt_hex", "")))
         except ValueError as exc:
             return False, None, f"Invalid encryption salt: {exc}"
-        raw_json = _xor_keystream(stored, passphrase, salt)
+        if int(manifest.get("version", 1)) >= 2 and manifest.get("hmac_sha256"):
+            enc_key, mac_key = _derive_mbotpkg_keys(passphrase, salt)
+            expected_mac = str(manifest.get("hmac_sha256") or "")
+            actual_mac = hmac.new(mac_key, salt + stored, hashlib.sha256).hexdigest()
+            if not hmac.compare_digest(actual_mac, expected_mac):
+                return False, None, "HMAC verification failed (wrong passphrase or tampered archive)."
+            raw_json = _xor_keystream_raw(stored, enc_key)
+        else:
+            # Backward compatibility for v1 encrypted archives
+            raw_json = _xor_keystream(stored, passphrase, salt)
+            actual_sha = hashlib.sha256(raw_json).hexdigest()
+            expected_sha = str(manifest.get("payload_sha256") or "")
+            if not expected_sha or not hmac.compare_digest(actual_sha, expected_sha):
+                return False, None, "SHA-256 verification failed (wrong passphrase or corrupted archive)."
     else:
         raw_json = stored
-
-    actual_sha = hashlib.sha256(raw_json).hexdigest()
-    expected_sha = str(manifest.get("payload_sha256") or "")
-    if not expected_sha or not hmac.compare_digest(actual_sha, expected_sha):
-        return False, None, "SHA-256 verification failed (wrong passphrase or corrupted archive)."
+        actual_sha = hashlib.sha256(raw_json).hexdigest()
+        expected_sha = str(manifest.get("payload_sha256") or "")
+        if not expected_sha or not hmac.compare_digest(actual_sha, expected_sha):
+            return False, None, "SHA-256 verification failed (corrupted archive)."
 
     try:
         return True, json.loads(raw_json.decode("utf-8")), "OK"

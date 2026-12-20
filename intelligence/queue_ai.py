@@ -116,12 +116,15 @@ def optimize_dj_flow(
         tour.append(nxt)
         unvisited.remove(nxt)
 
-    # Step 2: 2-Opt local search improvement
+    # Step 2: 2-Opt local search improvement (bounded window for large queues to prevent O(n³) stalls)
     best_cost = _path_cost(tour)
-    for _ in range(max_2opt_passes):
+    effective_passes = max_2opt_passes if n <= 80 else min(max_2opt_passes, 3)
+    window = n if n <= 80 else 25
+    for _ in range(effective_passes):
         improved = False
         for i in range(0, n - 1):
-            for j in range(i + 2, n):
+            j_end = min(n, i + window)
+            for j in range(i + 2, j_end):
                 candidate = tour[: i + 1] + list(reversed(tour[i + 1 : j + 1])) + tour[j + 1 :]
                 cand_cost = _path_cost(candidate)
                 if cand_cost + 1e-9 < best_cost:

@@ -460,9 +460,7 @@ class MusicCog(commands.Cog, name="Music"):
         old_np_msg = getattr(player, "now_playing_msg", None)
         if player.now_playing:
             old_track = player.now_playing
-            duration = 0
-            if player.play_start_time:
-                duration = int(max(0, (discord.utils.utcnow() - player.play_start_time).total_seconds() - getattr(player, "total_paused_duration", 0.0)))
+            duration = player.elapsed_seconds if player.play_start_time else 0
             is_completed = bool(old_track.duration > 0 and duration >= int(old_track.duration * 0.8))
             is_skipped = getattr(player, "_was_skipped", False)
             if hasattr(self.bot, "db") and hasattr(self.bot.db, "record_track_played"):
@@ -846,26 +844,18 @@ class MusicCog(commands.Cog, name="Music"):
 
     # ── Public helper: play_track ──────────────────────────────────────────────
 
-    async def play_track(
+    async def check_enqueue_guards(
         self,
         interaction: discord.Interaction,
-        track:       Track,
-        *,
-        play_next:   bool = False,
-    ) -> None:
-        """
-        Enqueue a single track and start playback if not already playing.
-        Includes: queue lock check (F2), permission check (F3), duplicate detection (F6), ETA (F9), playnext (F3.1).
-        """
-        # Feature 2: Queue lock check
+        tracks: list[Track],
+        locale: Optional[str] = None,
+    ) -> bool:
+        """Unified enqueue guard: queue-lock, queue-perm, drain, panic, blacklist, aux, per-user limit."""
         if not await self._check_queue_lock(interaction):
-            return
-
-        # Feature 3: Queue permission check
+            return False
         if not await self._check_queue_permission(interaction):
-            return
+            return False
 
-        # Gen 6.0 Feature 7.12: Graceful Drain Mode rejects new queue requests
         from core.cluster import HARuntimeHub
         ha_hub = getattr(self.bot, "ha", None)
         if isinstance(ha_hub, HARuntimeHub) and ha_hub.drain.is_draining:
@@ -876,9 +866,8 @@ class MusicCog(commands.Cog, name="Music"):
                 ),
                 ephemeral=True,
             )
-            return
+            return False
 
-        # Gen 6.0 Feature 4.10: Emergency Panic Safe-Mode freeze guard
         player_guard = self.bot.get_player(interaction.guild_id)
         if getattr(player_guard, "panic_frozen", False) is True:
             await interaction.followup.send(
@@ -888,25 +877,24 @@ class MusicCog(commands.Cog, name="Music"):
                 ),
                 ephemeral=True,
             )
-            return
+            return False
 
-        # Gen 6.0 Feature 4.6: Pre-download Aho-Corasick / Regex Blacklist rejection
         from governance import GovernanceHub
         gov_hub = getattr(self.bot, "governance", None)
         if isinstance(gov_hub, GovernanceHub):
             bl = gov_hub.get_guild(interaction.guild_id).blacklist
-            hit = bl.match(f"{track.title} {track.uploader} {track.url}")
-            if hit:
-                await interaction.followup.send(
-                    embed=error_embed(
-                        "🚫 Track Blacklisted",
-                        f"Blocked by server blacklist rule `{hit}`.",
-                    ),
-                    ephemeral=True,
-                )
-                return
+            for tr in tracks:
+                hit = bl.match(f"{tr.title} {tr.uploader} {tr.url}")
+                if hit:
+                    await interaction.followup.send(
+                        embed=error_embed(
+                            "🚫 Track Blacklisted",
+                            f"Blocked by server blacklist rule `{hit}`.",
+                        ),
+                        ephemeral=True,
+                    )
+                    return False
 
-        # Gen 6.0 Feature 3.1: Pass the Aux turn enforcement
         from party import PartyHub
         party_hub = getattr(self.bot, "party", None)
         if isinstance(party_hub, PartyHub):
@@ -920,7 +908,35 @@ class MusicCog(commands.Cog, name="Music"):
                     ),
                     ephemeral=True,
                 )
-                return
+                return False
+
+        if player_guard.per_user_limit > 0 and tracks:
+            if player_guard.user_track_count(interaction.user.id) >= player_guard.per_user_limit:
+                loc = locale or await get_locale(interaction.guild_id, self.bot.db)
+                await interaction.followup.send(
+                    embed=error_embed(
+                        "Queue Limit Reached",
+                        t("queue.user_limit_exceeded", loc, limit=player_guard.per_user_limit),
+                    ),
+                    ephemeral=True,
+                )
+                return False
+
+        return True
+
+    async def play_track(
+        self,
+        interaction: discord.Interaction,
+        track:       Track,
+        *,
+        play_next:   bool = False,
+    ) -> None:
+        """
+        Enqueue a single track and start playback if not already playing.
+        Includes: queue lock check (F2), permission check (F3), duplicate detection (F6), ETA (F9), playnext (F3.1).
+        """
+        if not await self.check_enqueue_guards(interaction, [track]):
+            return
 
         vc = await self._ensure_voice(interaction)
         if not vc:
@@ -1072,6 +1088,8 @@ class MusicCog(commands.Cog, name="Music"):
                     embed=error_embed("Spotify Error", t("error.no_results", locale, query=query)), ephemeral=True
                 )
                 return
+            if not await self.check_enqueue_guards(interaction, tracks, locale=locale):
+                return
             vc = await self._ensure_voice(interaction)
             if not vc:
                 return
@@ -1098,6 +1116,8 @@ class MusicCog(commands.Cog, name="Music"):
                 await interaction.followup.send(
                     embed=error_embed("Playlist Error", t("error.no_results", locale, query=query)), ephemeral=True
                 )
+                return
+            if not await self.check_enqueue_guards(interaction, tracks, locale=locale):
                 return
             vc = await self._ensure_voice(interaction)
             if not vc:
@@ -1265,6 +1285,8 @@ class MusicCog(commands.Cog, name="Music"):
                     embed=error_embed("Spotify Error", "Could not resolve Spotify URL."), ephemeral=True
                 )
                 return
+            if not await self.check_enqueue_guards(interaction, tracks, locale=locale):
+                return
             vc = await self._ensure_voice(interaction)
             if not vc:
                 return
@@ -1289,6 +1311,8 @@ class MusicCog(commands.Cog, name="Music"):
                 await interaction.followup.send(
                     embed=error_embed("Playlist Error", "Could not extract playlist."), ephemeral=True
                 )
+                return
+            if not await self.check_enqueue_guards(interaction, tracks, locale=locale):
                 return
             vc = await self._ensure_voice(interaction)
             if not vc:
@@ -1344,6 +1368,8 @@ class MusicCog(commands.Cog, name="Music"):
                 if len(resolved) == 1:
                     await self.play_track(interaction, resolved[0], play_next=True)
                 else:
+                    if not await self.check_enqueue_guards(interaction, resolved, locale=locale):
+                        return
                     await player.extend_next(resolved)
                     self.bot.track_task(self.bot.db.save_queue(interaction.guild_id, vc.channel.id, player.queue))
                     await interaction.followup.send(embed=playlist_added_embed(len(resolved), locale=locale))
@@ -1506,6 +1532,21 @@ class MusicCog(commands.Cog, name="Music"):
 
         # DJ / Admin / Queue Owner → instant skip
         is_dj    = self._is_dj_or_admin(interaction, cfg)
+        is_admin = bool(getattr(getattr(member, "guild_permissions", None), "administrator", False))
+        if not is_admin and isinstance(member, discord.Member):
+            user_voice = getattr(member, "voice", None)
+            if not user_voice or not user_voice.channel:
+                await interaction.followup.send(
+                    embed=error_embed(t("title.not_in_voice", locale), t("error.not_in_voice", locale)),
+                    ephemeral=True,
+                )
+                return
+            if vc.channel and user_voice.channel != vc.channel:
+                await interaction.followup.send(
+                    embed=error_embed(t("title.wrong_channel", locale), t("error.wrong_channel", locale, channel=getattr(vc.channel, "name", "voice"))),
+                    ephemeral=True,
+                )
+                return
         is_owner = (
             player.now_playing
             and player.now_playing.requested_by_id == member.id
@@ -1624,7 +1665,15 @@ class MusicCog(commands.Cog, name="Music"):
             await interaction.followup.send(embed=info_embed(t("error.not_playing", locale), t("queue.empty", locale)))
             return
         color = await get_dominant_color(player.now_playing.thumbnail, self.bot.http_session)
-        embed = now_playing_embed(player, color, self.bot.user, locale=locale)
+        vc = interaction.guild.voice_client if interaction.guild else None
+        embed = now_playing_embed(
+            player,
+            color,
+            self.bot.user,
+            paused=bool(vc and vc.is_paused()),
+            theme=getattr(player, "embed_theme", "classic"),
+            locale=locale,
+        )
         view  = MusicControlView(self.bot, interaction.guild_id)
         await interaction.followup.send(embed=embed, view=view)
 
@@ -1648,7 +1697,7 @@ class MusicCog(commands.Cog, name="Music"):
 
         track = player.now_playing
         dm_embed = discord.Embed(
-            title=f"🎵 {track.title}",
+            title=f"🎵 {track.title[:250]}",
             url=track.url,
             color=0x1DB954,
         )

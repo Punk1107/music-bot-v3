@@ -277,9 +277,12 @@ class WebServer:
         origin = request.headers.get("Origin", "")
         if not config.API_SECRET:
             resp.headers["Access-Control-Allow-Origin"] = "*"
-        elif origin.startswith(("http://localhost", "http://127.0.0.1", "https://localhost", "https://127.0.0.1")):
-            resp.headers["Access-Control-Allow-Origin"] = origin
-            resp.headers["Vary"] = "Origin"
+        elif origin:
+            from urllib.parse import urlparse
+            parsed = urlparse(origin)
+            if parsed.scheme in ("http", "https") and parsed.hostname in ("localhost", "127.0.0.1"):
+                resp.headers["Access-Control-Allow-Origin"] = origin
+                resp.headers["Vary"] = "Origin"
         resp.headers["Access-Control-Allow-Headers"] = "Authorization, Content-Type"
         return resp
 
@@ -290,7 +293,10 @@ class WebServer:
         if not config.API_SECRET:
             return True
         auth = request.headers.get("Authorization", "")
-        return hmac.compare_digest(auth, f"Bearer {config.API_SECRET}")
+        if hmac.compare_digest(auth, f"Bearer {config.API_SECRET}"):
+            return True
+        token = request.rel_url.query.get("token") or request.rel_url.query.get("secret") or ""
+        return bool(token) and hmac.compare_digest(token, config.API_SECRET)
 
     # ── Route setup ───────────────────────────────────────────────────────────
 
@@ -324,6 +330,8 @@ class WebServer:
         raise web.HTTPServiceUnavailable(text="NOT_READY")
 
     async def _status(self, request: web.Request) -> web.Response:
+        if not self._check_auth(request):
+            raise web.HTTPUnauthorized(text='{"error":"unauthorized"}', content_type="application/json")
         data = await self._build_stats()
         return web.json_response(data)
 
@@ -335,6 +343,8 @@ class WebServer:
 
     async def _stream_broadcast(self, request: web.Request) -> web.StreamResponse:
         """Serve chunked HTTP Icecast-compatible WAV audio stream for LAN browsers & VLC."""
+        if not self._check_auth(request):
+            raise web.HTTPUnauthorized(text='{"error":"unauthorized"}', content_type="application/json")
         from party.audio_fx import make_streaming_wav_header
 
         try:
@@ -386,12 +396,21 @@ class WebServer:
     async def _api_guilds(self, request: web.Request) -> web.Response:
         if not self._check_auth(request):
             raise web.HTTPUnauthorized(text='{"error":"unauthorized"}', content_type="application/json")
+        players_map = getattr(self.bot, "_players", None)
         guilds = [
             {
                 "id":      str(g.id),
                 "name":    g.name,
                 "members": g.member_count,
-                "active":  self.bot.get_player(g.id).now_playing is not None,
+                "active":  bool(
+                    (players_map.get(g.id) if isinstance(players_map, dict) else self.bot.get_player(g.id))
+                    and getattr(
+                        players_map.get(g.id) if isinstance(players_map, dict) else self.bot.get_player(g.id),
+                        "now_playing",
+                        None,
+                    )
+                    is not None
+                ),
             }
             for g in self.bot.guilds
         ]
@@ -458,6 +477,8 @@ class WebServer:
     # ── WebSocket /ws/stats ───────────────────────────────────────────────────
 
     async def _ws_stats(self, request: web.Request) -> web.WebSocketResponse:
+        if not self._check_auth(request):
+            raise web.HTTPUnauthorized(text='{"error":"unauthorized"}', content_type="application/json")
         ws = web.WebSocketResponse(heartbeat=30)
         await ws.prepare(request)
         self._ws_clients.add(ws)

@@ -90,18 +90,21 @@ class LyricsPaginatorView(discord.ui.View):
         for local_i, line in enumerate(page_lines):
             global_i = start_idx + local_i
             ts       = f"`[{line.timestamp_str}]`"
+            safe_txt = discord.utils.escape_markdown(line.text[:300])
 
             if global_i == current_idx:
                 # Currently playing line — highlighted with arrow and bold
-                lines_text.append(f"▶  {ts} **{discord.utils.escape_markdown(line.text)}**")
+                lines_text.append(f"▶  {ts} **{safe_txt}**")
             elif global_i < current_idx:
                 # Already played — dim with strikethrough look (italic)
-                lines_text.append(f"   {ts} ~~{discord.utils.escape_markdown(line.text)}~~")
+                lines_text.append(f"   {ts} ~~{safe_txt}~~")
             else:
                 # Upcoming
-                lines_text.append(f"   {ts} {discord.utils.escape_markdown(line.text)}")
+                lines_text.append(f"   {ts} {safe_txt}")
 
         description = "\n".join(lines_text) or "*No lyrics on this page.*"
+        if len(description) > 4096:
+            description = description[:4093] + "..."
 
         sub_type = "Auto-generated captions" if self.is_auto else "Subtitles"
         embed = discord.Embed(

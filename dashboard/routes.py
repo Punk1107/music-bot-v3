@@ -78,7 +78,8 @@ class DashboardRouter:
     async def _parse_json_body(self, request: web.Request) -> dict:
         try:
             if request.can_read_body:
-                return await request.json()
+                data = await request.json()
+                return data if isinstance(data, dict) else {}
             return {}
         except Exception:
             return {}
@@ -406,40 +407,58 @@ class DashboardRouter:
 
     async def api_storage_upload(self, request: web.Request) -> web.Response:
         """Feature 6.2: Chunked HTTP streaming upload into data/library/ (FLAC/ALAC/WAV/MP3/CUE)."""
+        import os
+        import tempfile
+
         self._require_auth(request)
         hub = self._get_storage_hub()
         filename = request.headers.get("X-Filename") or request.rel_url.query.get("filename") or ""
-        buf = bytearray()
         max_bytes = 250 * 1024 * 1024  # 250 MiB safety cap
+        total_written = 0
 
-        ctype = (request.content_type or "").lower()
-        if ctype.startswith("multipart/"):
-            reader = await request.multipart()
-            field = await reader.next()
-            while field is not None:
-                if isinstance(field, BodyPartReader) and field.filename:
-                    filename = field.filename
-                    while True:
-                        chunk = await field.read_chunk(65536)
-                        if not chunk:
+        tmp_fd, tmp_path = tempfile.mkstemp(prefix="mbot_upload_", suffix=".tmp")
+        try:
+            with os.fdopen(tmp_fd, "wb") as tmp_f:
+                ctype = (request.content_type or "").lower()
+                if ctype.startswith("multipart/"):
+                    reader = await request.multipart()
+                    field = await reader.next()
+                    while field is not None:
+                        if isinstance(field, BodyPartReader) and field.filename:
+                            filename = field.filename
+                            while True:
+                                chunk = await field.read_chunk(65536)
+                                if not chunk:
+                                    break
+                                total_written += len(chunk)
+                                if total_written > max_bytes:
+                                    return web.json_response({"success": False, "error": "file_too_large"}, status=413)
+                                await asyncio.to_thread(tmp_f.write, chunk)
                             break
-                        buf.extend(chunk)
-                        if len(buf) > max_bytes:
+                        field = await reader.next()
+                else:
+                    async for chunk in request.content.iter_chunked(65536):
+                        total_written += len(chunk)
+                        if total_written > max_bytes:
                             return web.json_response({"success": False, "error": "file_too_large"}, status=413)
-                    break
-                field = await reader.next()
-        else:
-            async for chunk in request.content.iter_chunked(65536):
-                buf.extend(chunk)
-                if len(buf) > max_bytes:
-                    return web.json_response({"success": False, "error": "file_too_large"}, status=413)
+                        await asyncio.to_thread(tmp_f.write, chunk)
 
-        if not filename or not buf:
-            return web.json_response({"success": False, "error": "missing_filename_or_data"}, status=400)
+            if not filename or total_written == 0:
+                return web.json_response({"success": False, "error": "missing_filename_or_data"}, status=400)
 
-        res = await asyncio.to_thread(hub.library.save_uploaded_bytes, filename, bytes(buf))
-        status = 200 if res.get("success") else 400
-        return web.json_response(res, status=status)
+            def _commit_upload() -> dict:
+                with open(tmp_path, "rb") as rf:
+                    return hub.library.save_uploaded_bytes(filename, rf.read())
+
+            res = await asyncio.to_thread(_commit_upload)
+            status = 200 if res.get("success") else 400
+            return web.json_response(res, status=status)
+        finally:
+            try:
+                if os.path.exists(tmp_path):
+                    os.unlink(tmp_path)
+            except OSError:
+                pass
 
     async def api_storage_library(self, request: web.Request) -> web.Response:
         """Feature 6.2: List lossless media files stored in data/library/."""

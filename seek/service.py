@@ -218,7 +218,7 @@ class SeekService:
         """Replay current track from 0:00."""
         return await self.seek_to(guild_id, 0)
 
-    async def hot_reload(self, guild_id: int) -> bool:
+    async def hot_reload(self, guild_id: int, position: Optional[int] = None) -> bool:
         """
         Hot-reload current audio stream at current elapsed position
         to apply new volume, effects, speed, pitch, etc. without advancing the queue.
@@ -232,4 +232,5 @@ class SeekService:
         if not vc or not (vc.is_playing() or vc.is_paused()):
             return False
 
-        return await self.seek_to(guild_id, player.elapsed_seconds)
+        target_pos = player.elapsed_seconds if position is None else max(0, int(position))
+        return await self.seek_to(guild_id, target_pos)

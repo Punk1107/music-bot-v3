@@ -79,7 +79,7 @@ def _match_cron_field(field_expr: str, value: int, min_v: int, max_v: int, *, is
             lo_s, hi_s = part.split("-", 1)
             lo, hi = int(lo_s), int(hi_s)
             if is_dow and hi == 7:
-                if value == 0 or (lo <= value <= 6 and (value - lo) % step == 0):
+                if (value == 0 and (7 - lo) % step == 0) or (lo <= value <= 6 and (value - lo) % step == 0):
                     return True
             elif lo <= value <= hi and (value - lo) % step == 0:
                 return True

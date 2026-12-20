@@ -18,7 +18,7 @@ Commands:
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Optional
 
 import discord
 from discord import app_commands
@@ -232,13 +232,18 @@ class PresetsCog(commands.Cog, name="Presets"):
     def _is_admin(self, interaction: discord.Interaction) -> bool:
         return interaction.user.guild_permissions.administrator
 
-    def _restart_audio(self, guild_id: int) -> None:
+    def _restart_audio(self, guild_id: int, position: Optional[int] = None) -> None:
         import asyncio
         if hasattr(self.bot, "seek") and self.bot.seek:
+            coro = (
+                self.bot.seek.hot_reload(guild_id, position=position)
+                if position is not None
+                else self.bot.seek.hot_reload(guild_id)
+            )
             if hasattr(self.bot, "track_task"):
-                self.bot.track_task(self.bot.seek.hot_reload(guild_id), name=f"presets_hot_reload_{guild_id}")
+                self.bot.track_task(coro, name=f"presets_hot_reload_{guild_id}")
             else:
-                asyncio.create_task(self.bot.seek.hot_reload(guild_id))
+                asyncio.create_task(coro)
         else:
             guild = self.bot.get_guild(guild_id)
             if not guild:
@@ -289,7 +294,7 @@ class PresetsCog(commands.Cog, name="Presets"):
             return
 
         cfg = await self.bot.db.get_server_config(interaction.guild_id)
-        name_lower = name.strip().lower()
+        name_lower = name.strip().lower()[:30]
         if not name_lower:
             await interaction.followup.send(
                 embed=error_embed("Missing Name", t("preset.name_required", locale)),
@@ -311,6 +316,7 @@ class PresetsCog(commands.Cog, name="Presets"):
             return
 
         player = self.bot.get_player(interaction.guild_id)
+        current_pos = player.elapsed_seconds
         _apply_preset(player, preset)
         gov = getattr(self.bot, "governance", None)
         if gov is not None and hasattr(gov, "get_guild"):
@@ -329,7 +335,7 @@ class PresetsCog(commands.Cog, name="Presets"):
         except Exception:
             pass
 
-        self._restart_audio(interaction.guild_id)
+        self._restart_audio(interaction.guild_id, position=current_pos)
         embed = _preset_embed(name_lower, preset, is_active=True)
         embed.title = t("preset.applied", locale, name=preset.get('_label', name_lower.title()))
         await interaction.followup.send(embed=embed, ephemeral=True)
@@ -343,7 +349,7 @@ class PresetsCog(commands.Cog, name="Presets"):
             return
 
         cfg = await self.bot.db.get_server_config(interaction.guild_id)
-        name_lower = name.strip().lower()
+        name_lower = name.strip().lower()[:30]
         if not name_lower:
             await interaction.followup.send(
                 embed=error_embed("Missing Name", t("preset.name_required", locale)),
@@ -384,7 +390,7 @@ class PresetsCog(commands.Cog, name="Presets"):
             )
             return
 
-        name_lower = name.strip().lower()
+        name_lower = name.strip().lower()[:30]
         if name_lower in _BUILTIN_PRESETS:
             await interaction.followup.send(
                 embed=error_embed("Cannot Delete", t("preset.cannot_delete", locale)),
@@ -424,7 +430,7 @@ class PresetsCog(commands.Cog, name="Presets"):
         return [
             app_commands.Choice(
                 name=p.get("_label", k.title())[:100],
-                value=k,
+                value=k[:100],
             )
             for k, p in all_p.items()
             if current.lower() in k.lower() or current.lower() in p.get("_label", "").lower()

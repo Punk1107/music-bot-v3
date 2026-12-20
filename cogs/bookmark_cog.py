@@ -232,6 +232,22 @@ class BookmarkCog(commands.Cog, name="Bookmark"):
             )
             return
 
+        import inspect
+        music_cog_guard = self.bot.get_cog("Music")
+        if music_cog_guard and inspect.iscoroutinefunction(getattr(music_cog_guard, "check_enqueue_guards", None)):
+            if not await music_cog_guard.check_enqueue_guards(interaction, tracks, locale=locale):
+                return
+
+        if mode == "replace" and isinstance(interaction.user, discord.Member):
+            if not interaction.user.guild_permissions.administrator:
+                cfg = await self.bot.db.get_server_config(interaction.guild_id)
+                if getattr(cfg, "dj_role_id", None) and not any(r.id == cfg.dj_role_id for r in interaction.user.roles):
+                    await interaction.followup.send(
+                        embed=error_embed("DJ Required", t("error.dj_required", locale)),
+                        ephemeral=True,
+                    )
+                    return
+
         player = self.bot.get_player(interaction.guild_id)
         vc     = interaction.guild.voice_client
 
