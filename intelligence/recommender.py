@@ -62,6 +62,19 @@ class MarkovRecommender:
         if len(self._last_two) > 2:
             self._last_two = self._last_two[-2:]
 
+        # Enforce max_vocab FIFO eviction so memory & PageRank stay bounded
+        if self.max_vocab > 0 and len(self._meta) > self.max_vocab:
+            evict_id = next(iter(self._meta))
+            if evict_id != item_id:
+                self._meta.pop(evict_id, None)
+                self._trans1.pop(evict_id, None)
+                for dsts in self._trans1.values():
+                    dsts.pop(evict_id, None)
+                for k2 in [k for k in self._trans2 if evict_id in k]:
+                    self._trans2.pop(k2, None)
+                for dsts2 in self._trans2.values():
+                    dsts2.pop(evict_id, None)
+
     def transition_prob(
         self,
         src: str,
@@ -198,6 +211,19 @@ class ALSCollaborativeFilter:
             self._item_meta[item_id] = dict(meta)
         elif item_id not in self._item_meta:
             self._item_meta[item_id] = {"id": item_id}
+        # Cap ALS tables so long-running guilds stay bounded in RAM & fit latency
+        if len(self._item_meta) > 1000:
+            old_item = next(iter(self._item_meta))
+            if old_item != item_id:
+                self._item_meta.pop(old_item, None)
+                self._item_vecs.pop(old_item, None)
+                for u_items in self._interactions.values():
+                    u_items.pop(old_item, None)
+        if len(self._interactions) > 500:
+            old_user = next(iter(self._interactions))
+            if old_user != user_id:
+                self._interactions.pop(old_user, None)
+                self._user_vecs.pop(old_user, None)
         self._dirty = True
 
     def fit(self, iterations: int = 8, seed: int = 42) -> float:

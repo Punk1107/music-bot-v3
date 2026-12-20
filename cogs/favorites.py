@@ -170,6 +170,8 @@ class FavoritesCog(commands.Cog, name="Favorites"):
     async def fav_play_autocomplete(
         self, interaction: discord.Interaction, current: str
     ) -> list[app_commands.Choice]:
+        if interaction.guild_id is None:
+            return []
         favorites = await self.bot.db.get_favorites(interaction.user.id, interaction.guild_id)
         return [
             app_commands.Choice(name=truncate(f["name"], 100), value=f["name"])
@@ -195,6 +197,8 @@ class FavoritesCog(commands.Cog, name="Favorites"):
     async def fav_remove_autocomplete(
         self, interaction: discord.Interaction, current: str
     ) -> list[app_commands.Choice]:
+        if interaction.guild_id is None:
+            return []
         favorites = await self.bot.db.get_favorites(interaction.user.id, interaction.guild_id)
         return [
             app_commands.Choice(name=truncate(f["name"], 100), value=f["name"])

@@ -85,8 +85,9 @@ class PsychoacousticPCMTransformer(discord.AudioSource):
             else 0.0
         )
         # Gen 6.0 Domain 5: Live Broadcast LUFS / Lissajous (5.10) & CQT (5.7)
+        # BroadcastMeter is fed every 5 frames (100ms cadence) -> frame_ms=100 for exact 400ms/3.0s windows
         from dashboard.audio_visuals import BroadcastMeter, ConstantQAnalyzer
-        self._broadcast_meter = BroadcastMeter(max_lissajous_points=48)
+        self._broadcast_meter = BroadcastMeter(max_lissajous_points=48, frame_ms=100)
         self._cqt_analyzer = ConstantQAnalyzer(sample_rate=48000, num_bins=36, max_window=256)
 
     @property
@@ -131,22 +132,22 @@ class PsychoacousticPCMTransformer(discord.AudioSource):
         else:
             self._duck_gain = 1.0
 
-        # ── Telemetry & Phase Correlation check (every 5 frames = 100 ms) ────
-        # Checking every 100ms keeps CPU usage negligible (<0.2%) on 1 vCPU hosts.
-        need_phase_clamp = False
-        if self._frame_counter % 5 == 0 or dsp.phase_clamp_active:
+        # ── Telemetry & Phase Correlation check (fixed 100 ms cadence = every 5 frames) ────
+        # Keeping EMA & LUFS on a fixed 100 ms tick prevents 5x window collapse during phase clamping.
+        if self._frame_counter % 5 == 0:
             rho = stereo_phase_correlation_pcm(ret)
             self._rolling_rho = 0.7 * self._rolling_rho + 0.3 * rho
             dsp.last_phase_corr = round(self._rolling_rho, 3)
 
             if dsp.phase_guard and self._rolling_rho < -0.25:
                 dsp.phase_clamp_active = True
-                need_phase_clamp = True
             else:
                 dsp.phase_clamp_active = False
 
             # Gen 6.0 Feature 5.10: ITU-R BS.1770 LUFS + Lissajous Goniometer (100ms cadence)
             dsp.last_lufs = self._broadcast_meter.ingest_pcm(ret)
+
+        need_phase_clamp = bool(dsp.phase_guard and dsp.phase_clamp_active)
 
         # ── Live RMS metering (1.19) & Hilbert analytic envelope (1.15) ──────
         if self._frame_counter % 10 == 0:

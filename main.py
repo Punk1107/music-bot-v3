@@ -955,6 +955,21 @@ class MusicBot(commands.Bot):
                 except Exception:
                     pass
                 return
+            player_ctrl = self.get_player(guild.id)
+            if getattr(player_ctrl, "panic_frozen", False) is True:
+                try:
+                    await message.channel.send("🚨 Playback & queue are frozen by `/djset panic`.", delete_after=5)
+                except Exception:
+                    pass
+                return
+            if isinstance(message.author, discord.Member) and not message.author.guild_permissions.administrator:
+                if cfg and getattr(cfg, "dj_role_id", None):
+                    if not any(r.id == cfg.dj_role_id for r in message.author.roles):
+                        try:
+                            await message.channel.send(f"❌ {t('error.dj_required', locale)}", delete_after=5)
+                        except Exception:
+                            pass
+                        return
 
         if result.intent == NLUIntent.PLAY and result.query:
             query = result.query
@@ -968,6 +983,8 @@ class MusicBot(commands.Bot):
                 if rw:
                     rw.unregister(guild.id)
             if vc and (vc.is_playing() or vc.is_paused()):
+                player._was_skipped = True
+                player._bypass_track_loop_once = True
                 vc.stop()
             if cfg and cfg.clean_mode:
                 await _update_clean_board_if_needed()
@@ -1014,6 +1031,10 @@ class MusicBot(commands.Bot):
             else:
                 clamped_vol = max(0, min(200, round(player.volume * 100) - 10))
             player.volume = clamped_vol / 100.0
+            gov_rc = getattr(self, "governance", None)
+            if gov_rc is not None and hasattr(gov_rc, "get_guild"):
+                player.volume = gov_rc.get_guild(guild.id).curfew.clamp_volume(player.volume)
+                clamped_vol = round(player.volume * 100)
             vc = _get_voice_client(guild)
             if vc and vc.source and hasattr(vc.source, "volume"):
                 setattr(vc.source, "volume", player.volume)
@@ -1122,6 +1143,52 @@ class MusicBot(commands.Bot):
             return
 
         player = self.get_player(guild.id)
+        if getattr(player, "panic_frozen", False) is True:
+            try:
+                await message.channel.send("🚨 Playback & queue are frozen by `/djset panic`.", delete_after=8)
+            except Exception:
+                pass
+            return
+        from core.cluster import HARuntimeHub
+        ha_hub = getattr(self, "ha", None)
+        if isinstance(ha_hub, HARuntimeHub) and ha_hub.drain.is_draining:
+            try:
+                await message.channel.send("🛠️ Bot is draining for maintenance — new requests are paused.", delete_after=8)
+            except Exception:
+                pass
+            return
+        if cfg and isinstance(message.author, discord.Member) and not message.author.guild_permissions.administrator:
+            if getattr(cfg, "queue_locked", False):
+                is_dj_user = bool(cfg.dj_role_id and any(r.id == cfg.dj_role_id for r in message.author.roles))
+                if not is_dj_user:
+                    try:
+                        await message.channel.send(f"🔒 {t('queue.lock_locked', locale)}", delete_after=8)
+                    except Exception:
+                        pass
+                    return
+            qperm = getattr(cfg, "queue_add_permission", "everyone")
+            if qperm == "admin":
+                try:
+                    await message.channel.send(f"❌ {t('error.dj_required', locale)}", delete_after=8)
+                except Exception:
+                    pass
+                return
+            if qperm == "dj":
+                is_dj_user = bool(cfg.dj_role_id and any(r.id == cfg.dj_role_id for r in message.author.roles))
+                if not is_dj_user:
+                    try:
+                        await message.channel.send(f"❌ {t('error.dj_required', locale)}", delete_after=8)
+                    except Exception:
+                        pass
+                    return
+        if len(player) >= config.MAX_QUEUE_SIZE:
+            try:
+                await message.channel.send(
+                    f"❌ Queue is full (`{config.MAX_QUEUE_SIZE}` tracks max).", delete_after=8
+                )
+            except Exception:
+                pass
+            return
         if player.per_user_limit > 0 and player.user_track_count(message.author.id) >= player.per_user_limit:
             try:
                 await message.channel.send(

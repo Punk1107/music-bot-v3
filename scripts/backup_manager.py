@@ -55,6 +55,9 @@ TABLES_IN_ORDER = [
     "analytics",
     "search_history",
     "quiz_scores",
+    "role_permissions",
+    "audit_logs",
+    "longform_checkpoints",
 ]
 
 
@@ -405,7 +408,10 @@ def _restore_json_backup(
             # Disable foreign key checks during batch wipe & reload (DELETE preserves rollback)
             cur.execute("SET FOREIGN_KEY_CHECKS = 0")
             for tbl in reversed(TABLES_IN_ORDER):
-                cur.execute(f"DELETE FROM `{tbl}`")
+                try:
+                    cur.execute(f"DELETE FROM `{tbl}`")
+                except Exception:
+                    pass
 
             for tbl in TABLES_IN_ORDER:
                 rows = data.get(tbl, [])

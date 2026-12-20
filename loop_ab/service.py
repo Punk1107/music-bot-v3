@@ -27,48 +27,56 @@ class LoopABService:
         Start looping audio between start_sec and end_sec.
         Returns (success: bool, error_message: str).
         """
-        player = self.bot.get_player(guild_id)
-        track = player.now_playing
-        if not track:
-            return False, "no_track"
+        locks = getattr(self, "_locks", None)
+        if locks is None:
+            locks = {}
+            self._locks = locks
+        lock = locks.setdefault(guild_id, asyncio.Lock())
+        async with lock:
+            player = self.bot.get_player(guild_id)
+            track = player.now_playing
+            if not track:
+                return False, "no_track"
 
-        if start_sec < 0 or end_sec <= start_sec:
-            return False, "invalid_times"
+            if start_sec < 0 or end_sec <= start_sec:
+                return False, "invalid_times"
 
-        dur = track.duration
-        if dur > 0 and end_sec > dur:
-            end_sec = dur
+            dur = track.duration
+            if dur > 0 and end_sec > dur:
+                end_sec = dur
 
-        if end_sec <= start_sec:
-            return False, "invalid_times"
+            if end_sec <= start_sec:
+                return False, "invalid_times"
 
-        # Cancel any active A-B loop on this player
-        player.cancel_loop_ab()
+            # Cancel any active A-B loop on this player
+            player.cancel_loop_ab()
 
-        # Set range
-        player.loop_ab_range = (start_sec, end_sec)
+            # Set range
+            player.loop_ab_range = (start_sec, end_sec)
 
-        # Seek immediately to the start position
-        ok = False
-        if hasattr(self.bot, "seek") and self.bot.seek:
-            ok = await self.bot.seek.seek_to(guild_id, start_sec)
-        else:
-            logger.warning("guild %d: LoopABService requires SeekService", guild_id)
+            # Seek immediately to the start position
+            ok = False
+            if hasattr(self.bot, "seek") and self.bot.seek:
+                ok = await self.bot.seek.seek_to(guild_id, start_sec)
+            else:
+                logger.warning("guild %d: LoopABService requires SeekService", guild_id)
 
-        if not ok:
-            player.loop_ab_range = None
-            return False, "seek_failed"
+            if not ok:
+                player.loop_ab_range = None
+                return False, "seek_failed"
 
-        # Spawn loop timer task
-        task = asyncio.create_task(
-            self._loop_worker(guild_id, start_sec, end_sec, track),
-            name=f"loop_ab_{guild_id}",
-        )
-        if hasattr(self.bot, "track_task"):
-            self.bot.track_task(task)
-        player.loop_ab_task = task
-        logger.info("guild %d: Loop A-B started from %ds to %ds", guild_id, start_sec, end_sec)
-        return True, ""
+            # Ensure no prior worker survived before attaching the new one
+            if player.loop_ab_task and not player.loop_ab_task.done():
+                player.loop_ab_task.cancel()
+            task = asyncio.create_task(
+                self._loop_worker(guild_id, start_sec, end_sec, track),
+                name=f"loop_ab_{guild_id}",
+            )
+            if hasattr(self.bot, "track_task"):
+                self.bot.track_task(task)
+            player.loop_ab_task = task
+            logger.info("guild %d: Loop A-B started from %ds to %ds", guild_id, start_sec, end_sec)
+            return True, ""
 
     def stop_loop(self, guild_id: int) -> bool:
         """Stop active Loop A-B. Returns True if a loop was cancelled, False if none active."""

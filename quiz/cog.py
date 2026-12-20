@@ -291,6 +291,15 @@ class QuizCog(commands.Cog, name="Quiz"):
                 for uid, pts in session.scores.items():
                     is_winner = (uid == winner_id)
                     await self.bot.db.record_quiz_score(guild_id, uid, pts, won=is_winner)
+
+                # Gen 6.0 Feature 3.9: Update Glicko-2 skill ratings for multi-player matches
+                if len(sorted_scores) >= 2:
+                    glicko = self._get_glicko(guild_id)
+                    for idx_a in range(len(sorted_scores)):
+                        uid_a, pts_a = sorted_scores[idx_a]
+                        for idx_b in range(idx_a + 1, len(sorted_scores)):
+                            uid_b, pts_b = sorted_scores[idx_b]
+                            glicko.record_match(uid_a, uid_b, draw=(pts_a == pts_b))
             else:
                 final_embed.description = "No points were scored this session. Try again soon!"
 
@@ -416,7 +425,7 @@ class QuizCog(commands.Cog, name="Quiz"):
             return
         reg = self._get_glicko(gid)
         if user:
-            p = reg.get(user.id)
+            p = reg.peek(user.id)
             desc = (
                 f"**Player:** {user.mention}\n"
                 f"**Rating (μ):** `{p.rating:.1f}` ± `{p.rd:.1f}` (RD φ)\n"
@@ -628,7 +637,9 @@ class QuizCog(commands.Cog, name="Quiz"):
         player.mystery_dj = (not player.mystery_dj) if enabled is None else enabled
         party = getattr(self.bot, "party", None)
         if party is not None:
-            party.get_guild(interaction.guild_id).mystery.enabled = player.mystery_dj
+            m_state = party.get_guild(interaction.guild_id).mystery
+            m_state.reset()
+            m_state.enabled = player.mystery_dj
         state = "**ENABLED** 🎭 (requesters hidden until tracks finish)" if player.mystery_dj else "**DISABLED** (requesters visible)"
         await interaction.followup.send(embed=success_embed("🎭 Mystery DJ Mode", f"Anonymous Blind Queue Mode is now {state}."))
 

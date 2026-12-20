@@ -261,9 +261,15 @@ class DashboardWebSocketManager:
             await ws.send_json({"type": "telemetry", "guild_id": str(guild_id), "data": tel})
             return
         elif action == "save_theme":
-            result = await self.service.save_embed_theme(guild_id, data.get("theme") or {})
+            theme_data = data.get("theme")
+            result = await self.service.save_embed_theme(
+                guild_id, theme_data if isinstance(theme_data, dict) else {}
+            )
         elif action == "save_automation":
-            result = await self.service.save_automation(guild_id, data.get("automation") or {})
+            auto_data = data.get("automation")
+            result = await self.service.save_automation(
+                guild_id, auto_data if isinstance(auto_data, dict) else {}
+            )
         else:
             await ws.send_json({"type": "error", "message": f"Unknown action: {action}"})
             return

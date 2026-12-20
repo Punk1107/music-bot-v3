@@ -542,10 +542,10 @@ class DashboardRouter:
         try:
             bp = WorkflowBlueprint.from_dict(body)
             topological_sort_kahn(bp)  # 8.1 validate DAG acyclicity on save
+            hub = self._get_localflow_hub()
+            saved = hub.save_workflow(bp)
         except Exception as exc:
             return web.json_response({"success": False, "error": str(exc)}, status=400)
-        hub = self._get_localflow_hub()
-        saved = hub.save_workflow(bp)
         return web.json_response({"success": True, "flow": saved.to_dict()})
 
     async def api_flow_run(self, request: web.Request) -> web.Response:
@@ -557,12 +557,15 @@ class DashboardRouter:
         bp = hub.get_workflow(gid, flow_id)
         if bp is None:
             return web.json_response({"success": False, "error": "flow_not_found"}, status=404)
-        rec = await hub.engine.execute(
-            bp,
-            body.get("payload", {}),
-            dry_run=bool(body.get("dry_run", False)),
-            start_from_node=body.get("start_from_node"),
-        )
+        try:
+            rec = await hub.engine.execute(
+                bp,
+                body.get("payload", {}),
+                dry_run=bool(body.get("dry_run", False)),
+                start_from_node=body.get("start_from_node"),
+            )
+        except (ValueError, RecursionError) as exc:
+            return web.json_response({"success": False, "error": str(exc)}, status=400)
         return web.json_response({
             "success": rec.status in ("ok", "dry_run"),
             "run_id": rec.run_id,
@@ -593,7 +596,10 @@ class DashboardRouter:
             payload = json.loads(raw_body.decode("utf-8")) if raw_body else {}
         except Exception:
             payload = {"raw": raw_body.decode("utf-8", errors="ignore")}
-        rec = await hub.engine.execute(bp, payload)
+        try:
+            rec = await hub.engine.execute(bp, payload)
+        except (ValueError, RecursionError) as exc:
+            return web.json_response({"success": False, "error": str(exc)}, status=400)
         return web.json_response({"success": rec.status == "ok", "run_id": rec.run_id, "output": rec.final_output})
 
     async def api_flow_profile(self, request: web.Request) -> web.Response:

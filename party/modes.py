@@ -218,6 +218,8 @@ class MysteryDJState:
 
     def reveal_track(self, track_url: Optional[str]) -> None:
         if track_url:
+            if len(self.revealed_urls) >= 500:
+                self.revealed_urls.pop()
             self.revealed_urls.add(track_url)
 
     def reset(self) -> None:

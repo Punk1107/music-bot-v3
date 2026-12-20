@@ -715,11 +715,16 @@ class DashboardService:
                                 custom_loaded = True
                     except Exception as exc:
                         logger.warning("Error fetching custom guild preset: %s", exc)
-                if not custom_loaded:
+                if custom_loaded:
                     return {
-                        "success": False,
-                        "error": f"Unknown preset: {preset}. Choose from {list(EQ_PRESETS.keys())}",
+                        "success": True,
+                        "equalizer_bands": player.equalizer_bands,
+                        "equalizer_preset": player.equalizer_preset,
                     }
+                return {
+                    "success": False,
+                    "error": f"Unknown preset: {preset}. Choose from {list(EQ_PRESETS.keys())}",
+                }
         elif bands is not None:
             if not isinstance(bands, dict):
                 return {"success": False, "error": "Invalid 'bands' payload; expected object"}

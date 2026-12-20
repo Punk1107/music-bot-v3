@@ -386,6 +386,33 @@ class LocalFlowEngine:
         run_error: Optional[str] = None
         last_output: Any = initial_payload
 
+        if start_from_node is not None and start_from_node not in nodes:
+            return RunRecord(
+                run_id=run_id,
+                flow_id=bp.flow_id,
+                guild_id=bp.guild_id,
+                status="error",
+                started_at=time.time(),
+                duration_ms=0.0,
+                error=f"start_from_node '{start_from_node}' not found in workflow",
+            )
+
+        reachable_from_start: Optional[set[str]] = None
+        if start_from_node is not None:
+            outgoing_adj: Dict[str, List[str]] = defaultdict(list)
+            for e in bp.edges:
+                outgoing_adj[e.source].append(e.target)
+            reachable_from_start = set()
+            bfs: deque[str] = deque([start_from_node])
+            while bfs:
+                cur_n = bfs.popleft()
+                if cur_n in reachable_from_start:
+                    continue
+                reachable_from_start.add(cur_n)
+                for nxt_n in outgoing_adj.get(cur_n, []):
+                    if nxt_n not in reachable_from_start:
+                        bfs.append(nxt_n)
+
         start_reached = start_from_node is None
         self._guild_active[bp.guild_id] += 1
         try:
@@ -394,9 +421,9 @@ class LocalFlowEngine:
                     if nid == start_from_node:
                         start_reached = True
                     else:
-                        node_outputs[nid] = initial_payload
-                        node_active_pins[nid] = "out"
                         continue
+                if reachable_from_start is not None and nid not in reachable_from_start:
+                    continue
 
                 node = nodes[nid]
                 # Determine if any incoming edge matched its source's active pin

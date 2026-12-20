@@ -471,11 +471,12 @@ class BroadcastMeter:
           X = (L - R) / √2,  Y = (L + R) / √2
     """
 
-    def __init__(self, max_lissajous_points: int = 48) -> None:
+    def __init__(self, max_lissajous_points: int = 48, frame_ms: int = 20) -> None:
         self._max_points = max_lissajous_points
-        # 20ms PCM frames: 20 frames = 400 ms Momentary, 150 frames = 3.0 s Short-Term (ITU-R BS.1770)
-        self._momentary_blocks: deque[float] = deque(maxlen=20)    # 400 ms
-        self._short_term_blocks: deque[float] = deque(maxlen=150)  # 3.0 s
+        step_ms = max(10, int(frame_ms))
+        # ITU-R BS.1770 windows: 400 ms Momentary, 3.0 s Short-Term
+        self._momentary_blocks: deque[float] = deque(maxlen=max(1, round(400 / step_ms)))
+        self._short_term_blocks: deque[float] = deque(maxlen=max(1, round(3000 / step_ms)))
         self._integrated_sum: float = 0.0
         self._integrated_count: int = 0
         self._prev_l: float = 0.0

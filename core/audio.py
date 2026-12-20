@@ -359,11 +359,19 @@ class AudioEffectsProcessor:
         if abs(vol_clamped - 1.0) > 0.001:
             _add_linear(f"volume={vol_clamped:.2f}")
 
-        # F23: Crossfade fade-out -- only apply at track end if duration is known
+        # F23: Crossfade fade-out -- account for -ss seek offset and playback speed scaling
         crossfade_secs = max(0, int(crossfade_secs)) if isinstance(crossfade_secs, (int, float)) and not math.isnan(crossfade_secs) and not math.isinf(crossfade_secs) else 0
-        if crossfade_secs > 0 and track_duration and track_duration > crossfade_secs:
-            fade_start = max(0, int(track_duration - crossfade_secs))
-            _add_linear(f"afade=t=out:st={fade_start}:d={crossfade_secs}")
+        eff_speed = (
+            max(0.25, min(4.0, float(speed)))
+            if isinstance(speed, (int, float)) and math.isfinite(speed) and speed > 0.001
+            else 1.0
+        )
+        eff_seek = max(0, int(seek_sec or seek_seconds or 0))
+        if crossfade_secs > 0 and track_duration and track_duration > eff_seek:
+            eff_rem = (track_duration - eff_seek) / eff_speed
+            if eff_rem > crossfade_secs:
+                fade_start = max(0, int(eff_rem - crossfade_secs))
+                _add_linear(f"afade=t=out:st={fade_start}:d={crossfade_secs}")
 
         has_complex = any(callable(s) for s in stages)
 

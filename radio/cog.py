@@ -145,7 +145,7 @@ class RadioCog(commands.Cog, name="Radio"):
             cfg = await self.bot.db.get_server_config(interaction.guild_id)
             if getattr(cfg, "queue_locked", False):
                 await interaction.followup.send(
-                    embed=error_embed("Queue Locked", t("error.queue_locked", locale)),
+                    embed=error_embed("Queue Locked", t("queue.lock_locked", locale)),
                     ephemeral=True,
                 )
                 return
@@ -372,7 +372,8 @@ class RadioCog(commands.Cog, name="Radio"):
                     return
 
         if action == "start":
-            bc.start(station_name=station_name or f"{interaction.guild.name} Live DJ", loop=asyncio.get_running_loop())
+            guild_name = interaction.guild.name if interaction.guild else "Server"
+            bc.start(station_name=station_name or f"{guild_name} Live DJ", loop=asyncio.get_running_loop())
             # Hot-reload active playback so PsychoacousticPCMTransformer attaches and feeds PCM to broadcaster
             guild = interaction.guild
             vc = guild.voice_client if guild else None

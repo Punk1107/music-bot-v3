@@ -332,6 +332,10 @@ class SourcesCog(commands.Cog, name="Sources"):
             )
             return True
 
+        if isinstance(getattr(player, "per_user_limit", 0), int) and player.per_user_limit > 0:
+            rem = max(0, player.per_user_limit - player.user_track_count(interaction.user.id))
+            tracks = tracks[:rem]
+
         # Attribute and enqueue
         for t_item in tracks:
             t_item.requested_by_id   = interaction.user.id

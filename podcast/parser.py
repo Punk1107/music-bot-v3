@@ -85,6 +85,11 @@ def parse_podcast_xml(xml_content: Union[str, bytes]) -> Optional[PodcastShow]:
             if url_node is not None and url_node.text:
                 image_url = url_node.text.strip()
 
+    if image_url:
+        image_url = image_url.strip()
+        if not image_url.startswith(("http://", "https://")):
+            image_url = None
+
     episodes: list[PodcastEpisode] = []
 
     for item in channel.findall("item"):

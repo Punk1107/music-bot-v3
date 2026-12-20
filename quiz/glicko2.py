@@ -149,6 +149,10 @@ class Glicko2Registry:
     def __init__(self) -> None:
         self._players: dict[int, Glicko2Player] = {}
 
+    def peek(self, user_id: int) -> Glicko2Player:
+        """Read-only lookup without inserting a 0-game phantom player into the registry."""
+        return self._players.get(user_id) or Glicko2Player(user_id=user_id)
+
     def get(self, user_id: int) -> Glicko2Player:
         if user_id not in self._players:
             self._players[user_id] = Glicko2Player(user_id=user_id)
@@ -165,7 +169,8 @@ class Glicko2Registry:
         return new_w, new_l
 
     def leaderboard(self, limit: int = 10) -> list[Glicko2Player]:
-        return sorted(self._players.values(), key=lambda p: p.rating, reverse=True)[:limit]
+        rated = [p for p in self._players.values() if p.games_played > 0]
+        return sorted(rated, key=lambda p: p.rating, reverse=True)[:limit]
 
 
 # ── 3.2 Blind Music Quiz 2.0 Tournament Engine, Steal Mode & Trick Filters ───
