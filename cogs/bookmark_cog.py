@@ -141,6 +141,8 @@ class BookmarkCog(commands.Cog, name="Bookmark"):
     async def bookmark_name_autocomplete(
         self, interaction: discord.Interaction, current: str
     ) -> list[app_commands.Choice]:
+        if interaction.guild_id is None:
+            return []
         bookmarks = await self.bot.db.list_bookmarks(interaction.user.id, interaction.guild_id)
         return [
             app_commands.Choice(
@@ -286,6 +288,10 @@ class BookmarkCog(commands.Cog, name="Bookmark"):
                 if getattr(self.bot, "radio_watchdog", None):
                     self.bot.radio_watchdog.unregister(interaction.guild_id)
             await player.clear()
+
+        if player.per_user_limit > 0:
+            rem = max(0, player.per_user_limit - player.user_track_count(interaction.user.id))
+            tracks = tracks[:rem]
 
         for t_track in tracks:
             t_track.requested_by_id   = interaction.user.id

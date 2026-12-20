@@ -596,11 +596,13 @@ class AnalyticsCog(commands.Cog, name="Analytics"):
         if player.now_playing and player.now_playing.url:
             exclude.add(player.now_playing.url)
 
-        # Combine 2.10 ALS/SVD VC Group Consensus + 2.3 Markov Co-Occurrence
-        picks = st.als.recommend_for_vc_group(vc_user_ids, exclude=exclude, top_k=top_k)
+        # Combine 2.10 ALS/SVD VC Group Consensus + 2.3 Markov Co-Occurrence (offloaded from event loop)
+        import asyncio
+        picks = await asyncio.to_thread(st.als.recommend_for_vc_group, vc_user_ids, exclude=exclude, top_k=top_k)
         source_lbl = "ALS/SVD VC Group Consensus"
         if not picks and player.now_playing and player.now_playing.url:
-            picks = st.markov.predict_next(
+            picks = await asyncio.to_thread(
+                st.markov.predict_next,
                 player.now_playing.url,
                 prev_id=st._prev_track_key,
                 exclude=exclude,
@@ -685,10 +687,13 @@ class AnalyticsCog(commands.Cog, name="Analytics"):
                 player._queue_dirty = True
 
         if removed:
+            player.cancel_prefetch()
             vc = interaction.guild.voice_client if interaction.guild else None
             ch_id = vc.channel.id if (vc and vc.channel) else (player.last_channel_id or 0)
             if ch_id and hasattr(self.bot, "db") and hasattr(self.bot.db, "save_queue"):
                 self.bot.track_task(self.bot.db.save_queue(interaction.guild_id, ch_id, player.queue))
+            if hasattr(self.bot, "update_clean_board"):
+                self.bot.track_task(self.bot.update_clean_board(interaction.guild_id))
             removed_list = "\n".join(f"• {t.short_title}" for t in removed[:8])
             desc = f"Removed **{len(removed)}** duplicate track(s):\n{removed_list}"
         else:

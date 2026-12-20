@@ -540,11 +540,18 @@ class AdminCog(commands.Cog, name="Admin"):
         if action == "trigger":
             snap = panic.trigger(player, interaction.user.id, reason=reason)
             player.cancel_prefetch()
+            if getattr(player, "is_radio_mode", False):
+                player.is_radio_mode = False
+                rw = getattr(self.bot, "radio_watchdog", None)
+                if rw:
+                    rw.unregister(interaction.guild_id)
             player._play_seq += 1
             player.now_playing = None
             vc = interaction.guild.voice_client if interaction.guild else None
             if vc and (vc.is_playing() or vc.is_paused()):
                 vc.stop()
+            if hasattr(self.bot, "update_clean_board"):
+                self.bot.track_task(self.bot.update_clean_board(interaction.guild_id))
             await gov.record_audit(
                 interaction.guild_id, interaction.user.id, "panic_trigger", snap.backup_id,
                 {"reason": reason, "saved_tracks": len(snap.queue) + (1 if snap.now_playing else 0)},
@@ -559,6 +566,12 @@ class AdminCog(commands.Cog, name="Admin"):
             )
         else:
             restored = panic.restore(player)
+            vc = interaction.guild.voice_client if interaction.guild else None
+            ch_id = vc.channel.id if (vc and vc.channel) else (player.last_channel_id or 0)
+            if restored and ch_id and hasattr(self.bot, "db") and hasattr(self.bot.db, "save_queue"):
+                self.bot.track_task(self.bot.db.save_queue(interaction.guild_id, ch_id, player.queue))
+            if hasattr(self.bot, "update_clean_board"):
+                self.bot.track_task(self.bot.update_clean_board(interaction.guild_id))
             await gov.record_audit(
                 interaction.guild_id, interaction.user.id, "panic_restore",
                 restored.backup_id if restored else "none",
@@ -811,7 +824,19 @@ class AdminCog(commands.Cog, name="Admin"):
         import io
         from storage import export_mbotpkg
         cfg = await self.bot.db.get_server_config(interaction.guild_id)
-        playlists = await self.bot.db.list_playlists(interaction.user.id, interaction.guild_id, include_public=True)
+        playlists_meta = await self.bot.db.list_playlists(interaction.user.id, interaction.guild_id, include_public=True)
+        playlists = []
+        for pl in playlists_meta:
+            pl_copy = dict(pl)
+            try:
+                owner_uid = int(pl_copy.get("user_id") or interaction.user.id)
+                pl_tracks = await self.bot.db.load_playlist(
+                    owner_uid, interaction.guild_id, str(pl_copy.get("name", "")), increment_play_count=False
+                )
+                pl_copy["tracks"] = [tr.to_dict() for tr in (pl_tracks or [])]
+            except Exception:
+                pl_copy["tracks"] = []
+            playlists.append(pl_copy)
         bundle = {
             "guild_id": interaction.guild_id,
             "server_config": cfg.to_dict() if cfg else {},

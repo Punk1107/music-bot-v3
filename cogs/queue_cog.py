@@ -161,12 +161,15 @@ class QueueCog(commands.Cog, name="Queue"):
             from intelligence.queue_ai import deduplicate_queue, optimize_dj_flow, sort_queue_by_mood
 
             actions: list[str] = []
+            mutated = False
             if dedupe:
                 async with player.queue_lock:
                     kept, removed = deduplicate_queue(list(player._queue), now_playing=player.now_playing)
                     if removed:
+                        player.undo_push("dedupe")
                         player._queue = deque(kept)
                         player._queue_dirty = True
+                        mutated = True
                 actions.append(
                     f"🧹 Removed **{len(removed)}** duplicate track(s) (cross-version & audio fingerprint)."
                     if removed else "🧹 Queue is already clean — no duplicates found."
@@ -181,8 +184,10 @@ class QueueCog(commands.Cog, name="Queue"):
                             ordered, before_c, after_c = await asyncio.to_thread(
                                 optimize_dj_flow, items, anchor_track=player.now_playing
                             )
+                            player.undo_push("sort_djflow")
                             player._queue = deque(ordered)
                             player._queue_dirty = True
+                            mutated = True
                             actions.append(
                                 f"🎧 **DJ Flow** optimized **{len(ordered)}** tracks "
                                 f"(transition cost `{before_c:.2f}` ➔ `{after_c:.2f}`)."
@@ -190,11 +195,18 @@ class QueueCog(commands.Cog, name="Queue"):
                         elif norm_sort.startswith("mood_"):
                             mood_key = norm_sort.replace("mood_", "")
                             ordered = sort_queue_by_mood(items, mood_key)
+                            player.undo_push(f"sort_mood_{mood_key}")
                             player._queue = deque(ordered)
                             player._queue_dirty = True
+                            mutated = True
                             actions.append(f"🎭 Sorted **{len(ordered)}** tracks by mood **`{mood_key.replace('_', ' ').title()}`**.")
                     else:
                         actions.append("Need at least 2 tracks in queue to sort.")
+
+            if mutated:
+                player.cancel_prefetch()
+                if hasattr(self.bot, "update_clean_board"):
+                    self.bot.track_task(self.bot.update_clean_board(interaction.guild_id))
 
             if interaction.guild and interaction.guild.voice_client:
                 vc = interaction.guild.voice_client
@@ -316,6 +328,8 @@ class QueueCog(commands.Cog, name="Queue"):
                 player.is_radio_mode = False
                 if getattr(self.bot, "radio_watchdog", None):
                     self.bot.radio_watchdog.unregister(interaction.guild_id)
+            player._was_skipped = True
+            player._bypass_track_loop_once = True
             vc.stop()
             await interaction.followup.send(
                 embed=success_embed(
@@ -974,18 +988,28 @@ class QueueCog(commands.Cog, name="Queue"):
             return
 
         from models.track import Track
+        from core.validator import validate_url
         tracks = []
         for item in data:
             try:
-                tracks.append(Track.from_dict(item))
+                tr = Track.from_dict(item)
+                ok_url, _ = await validate_url(tr.url, getattr(self.bot, "http_session", None))
+                if ok_url:
+                    tracks.append(tr)
             except Exception:
                 continue
 
         if not tracks:
             await interaction.followup.send(
-                embed=error_embed("No Tracks", "No valid tracks found in the file."), ephemeral=True
+                embed=error_embed("No Tracks", "No valid/safe tracks found in the file."), ephemeral=True
             )
             return
+
+        import inspect
+        music_cog_guard = self.bot.get_cog("Music")
+        if music_cog_guard and inspect.iscoroutinefunction(getattr(music_cog_guard, "check_enqueue_guards", None)):
+            if not await music_cog_guard.check_enqueue_guards(interaction, tracks):
+                return
 
         player = self.bot.get_player(interaction.guild_id)
         vc     = interaction.guild.voice_client

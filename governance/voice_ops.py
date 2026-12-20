@@ -149,7 +149,7 @@ class StageChannelManager:
     def __init__(self, topic_cooldown_sec: float = 15.0) -> None:
         self.enabled: bool = True
         self.topic_cooldown_sec = float(topic_cooldown_sec)
-        self._last_topic_update: float = 0.0
+        self._last_topic_update: float = float("-inf")
         self._last_topic: str = ""
 
     async def ensure_speaker_and_topic(

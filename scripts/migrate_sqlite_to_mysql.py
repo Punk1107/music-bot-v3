@@ -412,6 +412,14 @@ class SQLiteToMySQLMigrator:
                     tracks_list = []
 
                 async def _op(conn: aiomysql.Connection, cur: aiomysql.DictCursor) -> None:
+                    target_name = name
+                    await cur.execute(
+                        "SELECT id, guild_id FROM user_playlists WHERE user_id = %s AND name = %s",
+                        (user_id, target_name),
+                    )
+                    existing_pl = await cur.fetchone()
+                    if existing_pl and int(existing_pl.get("guild_id") or 0) != guild_id:
+                        target_name = f"{name[:75]} ({guild_id})"[:100]
                     await cur.execute(
                         """
                         INSERT INTO user_playlists (
@@ -420,11 +428,11 @@ class SQLiteToMySQLMigrator:
                         ON DUPLICATE KEY UPDATE
                             updated_at = CURRENT_TIMESTAMP(3)
                         """,
-                        (user_id, guild_id, name, "Migrated from V3 Queue Bookmark", created_at),
+                        (user_id, guild_id, target_name, "Migrated from V3 Queue Bookmark", created_at),
                     )
                     await cur.execute(
                         "SELECT id FROM user_playlists WHERE user_id = %s AND name = %s",
-                        (user_id, name),
+                        (user_id, target_name),
                     )
                     pl_row = await cur.fetchone()
                     if pl_row and tracks_list:

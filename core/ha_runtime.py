@@ -298,6 +298,7 @@ class DoubleBufferHandover:
         if staged_url == track_url:
             self._staged.pop(guild_id, None)
             return wrapped
+        self.clear_guild(guild_id)
         return None
 
     def clear_guild(self, guild_id: int) -> None:

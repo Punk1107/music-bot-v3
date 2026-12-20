@@ -831,7 +831,12 @@ def request_channel_board_embed(
     if track.thumbnail:
         embed.set_thumbnail(url=track.thumbnail)
 
-    req_str = f"@{track.requested_by_name}" if track.requested_by_name else "—"
+    is_mystery = bool(getattr(player, "mystery_dj", False))
+    req_str = (
+        "🎭 Mystery DJ"
+        if is_mystery
+        else (f"@{track.requested_by_name}" if track.requested_by_name else "—")
+    )
     embed.add_field(name="👤 Requested By", value=req_str, inline=True)
     embed.add_field(name="🔊 Volume", value=f"{int(player.volume * 100)}%", inline=True)
     embed.add_field(name="🔁 Loop", value=str(player.loop_mode.value).capitalize(), inline=True)
@@ -842,7 +847,10 @@ def request_channel_board_embed(
         up_next_lines = [f"`{i+1}.` [{truncate(t.title, 40)}]({t.url})" for i, t in enumerate(q_tracks)]
         total_q = len(player.queue)
         more = f"\n*...and {total_q - len(q_tracks)} more in queue*" if total_q > 3 else ""
-        embed.add_field(name=f"📋 Up Next ({total_q})", value="\n".join(up_next_lines) + more, inline=False)
+        up_next_val = "\n".join(up_next_lines) + more
+        if len(up_next_val) > 1024:
+            up_next_val = up_next_val[:1021] + "..."
+        embed.add_field(name=f"📋 Up Next ({total_q})", value=up_next_val, inline=False)
     else:
         embed.add_field(name="📋 Up Next", value="*Queue is empty*", inline=False)
 

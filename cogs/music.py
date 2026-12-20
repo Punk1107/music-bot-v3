@@ -922,6 +922,13 @@ class MusicCog(commands.Cog, name="Music"):
                 )
                 return False
 
+        # Normal track enqueue supersedes 24/7 web radio watchdog
+        if getattr(player_guard, "is_radio_mode", False):
+            player_guard.is_radio_mode = False
+            rw = getattr(self.bot, "radio_watchdog", None)
+            if rw:
+                rw.unregister(interaction.guild_id)
+
         return True
 
     async def play_track(
@@ -1094,12 +1101,17 @@ class MusicCog(commands.Cog, name="Music"):
             if not vc:
                 return
             player = self.bot.get_player(interaction.guild_id)
+            if player.per_user_limit > 0:
+                rem = max(0, player.per_user_limit - player.user_track_count(interaction.user.id))
+                tracks = tracks[:rem]
             for t_item in tracks:
                 t_item.requested_by_id   = interaction.user.id
                 t_item.requested_by_name = interaction.user.display_name
             if shuffle and len(tracks) > 1:
                 random.shuffle(tracks)
             await player.extend(tracks)
+            if player.queue_mode == "fair":
+                await player.reorder_fair_share()
             self.bot.track_task(self.bot.db.save_queue(interaction.guild_id, vc.channel.id, player.queue))
             await interaction.followup.send(embed=playlist_added_embed(len(tracks), shuffled=shuffle, locale=locale))
             if not vc.is_playing() and not vc.is_paused():
@@ -1123,12 +1135,17 @@ class MusicCog(commands.Cog, name="Music"):
             if not vc:
                 return
             player = self.bot.get_player(interaction.guild_id)
+            if player.per_user_limit > 0:
+                rem = max(0, player.per_user_limit - player.user_track_count(interaction.user.id))
+                tracks = tracks[:rem]
             for t_item in tracks:
                 t_item.requested_by_id   = interaction.user.id
                 t_item.requested_by_name = interaction.user.display_name
             if shuffle and len(tracks) > 1:
                 random.shuffle(tracks)
             await player.extend(tracks)
+            if player.queue_mode == "fair":
+                await player.reorder_fair_share()
             self.bot.track_task(self.bot.db.save_queue(interaction.guild_id, vc.channel.id, player.queue))
             await interaction.followup.send(embed=playlist_added_embed(len(tracks), shuffled=shuffle, locale=locale))
             if not vc.is_playing() and not vc.is_paused():
@@ -1205,20 +1222,6 @@ class MusicCog(commands.Cog, name="Music"):
             )
             return
 
-        vc = await self._ensure_voice(interaction)
-        if not vc:
-            return
-
-        player = self.bot.get_player(interaction.guild_id)
-
-        # Check per-user queue limit
-        if player.per_user_limit > 0 and player.user_track_count(interaction.user.id) >= player.per_user_limit:
-            await interaction.followup.send(
-                embed=error_embed("Queue Limit", t("queue.user_limit_exceeded", locale, limit=player.per_user_limit)),
-                ephemeral=True,
-            )
-            return
-
         from pathlib import Path
         clean_title = Path(file.filename).stem or file.filename
         track = Track(
@@ -1237,6 +1240,8 @@ class MusicCog(commands.Cog, name="Music"):
     async def play_autocomplete(
         self, interaction: discord.Interaction, current: str
     ) -> list[app_commands.Choice]:
+        if interaction.guild_id is None:
+            return []
         suggestions = await self.bot.db.get_fast_autocomplete(
             interaction.guild_id, interaction.user.id, prefix=current, limit=25
         )
@@ -1291,10 +1296,15 @@ class MusicCog(commands.Cog, name="Music"):
             if not vc:
                 return
             player = self.bot.get_player(interaction.guild_id)
+            if player.per_user_limit > 0:
+                rem = max(0, player.per_user_limit - player.user_track_count(interaction.user.id))
+                tracks = tracks[:rem]
             for t_item in tracks:
                 t_item.requested_by_id   = interaction.user.id
                 t_item.requested_by_name = interaction.user.display_name
             await player.extend_next(tracks)
+            if player.queue_mode == "fair":
+                await player.reorder_fair_share()
             self.bot.track_task(self.bot.db.save_queue(interaction.guild_id, vc.channel.id, player.queue))
             await interaction.followup.send(embed=playlist_added_embed(len(tracks), locale=locale))
             if not vc.is_playing() and not vc.is_paused():
@@ -1318,10 +1328,15 @@ class MusicCog(commands.Cog, name="Music"):
             if not vc:
                 return
             player = self.bot.get_player(interaction.guild_id)
+            if player.per_user_limit > 0:
+                rem = max(0, player.per_user_limit - player.user_track_count(interaction.user.id))
+                tracks = tracks[:rem]
             for t_item in tracks:
                 t_item.requested_by_id   = interaction.user.id
                 t_item.requested_by_name = interaction.user.display_name
             await player.extend_next(tracks)
+            if player.queue_mode == "fair":
+                await player.reorder_fair_share()
             self.bot.track_task(self.bot.db.save_queue(interaction.guild_id, vc.channel.id, player.queue))
             await interaction.followup.send(embed=playlist_added_embed(len(tracks), locale=locale))
             if not vc.is_playing() and not vc.is_paused():
@@ -1358,10 +1373,6 @@ class MusicCog(commands.Cog, name="Music"):
         if sources_cog and sources_cog.router.is_supported(query):
             resolved = await sources_cog.router.resolve(query, max_tracks=50)
             if resolved:
-                vc = await self._ensure_voice(interaction)
-                if not vc:
-                    return
-                player = self.bot.get_player(interaction.guild_id)
                 for t_item in resolved:
                     t_item.requested_by_id = interaction.user.id
                     t_item.requested_by_name = interaction.user.display_name
@@ -1370,7 +1381,16 @@ class MusicCog(commands.Cog, name="Music"):
                 else:
                     if not await self.check_enqueue_guards(interaction, resolved, locale=locale):
                         return
+                    vc = await self._ensure_voice(interaction)
+                    if not vc:
+                        return
+                    player = self.bot.get_player(interaction.guild_id)
+                    if player.per_user_limit > 0:
+                        rem = max(0, player.per_user_limit - player.user_track_count(interaction.user.id))
+                        resolved = resolved[:rem]
                     await player.extend_next(resolved)
+                    if player.queue_mode == "fair":
+                        await player.reorder_fair_share()
                     self.bot.track_task(self.bot.db.save_queue(interaction.guild_id, vc.channel.id, player.queue))
                     await interaction.followup.send(embed=playlist_added_embed(len(resolved), locale=locale))
                     if not vc.is_playing() and not vc.is_paused():
@@ -1409,6 +1429,8 @@ class MusicCog(commands.Cog, name="Music"):
     async def playnext_autocomplete(
         self, interaction: discord.Interaction, current: str
     ) -> list[app_commands.Choice]:
+        if interaction.guild_id is None:
+            return []
         suggestions = await self.bot.db.get_fast_autocomplete(
             interaction.guild_id, interaction.user.id, prefix=current, limit=25
         )
@@ -1453,6 +1475,8 @@ class MusicCog(commands.Cog, name="Music"):
     async def search_autocomplete(
         self, interaction: discord.Interaction, current: str
     ) -> list[app_commands.Choice]:
+        if interaction.guild_id is None:
+            return []
         suggestions = await self.bot.db.get_fast_autocomplete(
             interaction.guild_id, interaction.user.id, prefix=current, limit=25
         )
@@ -1464,6 +1488,24 @@ class MusicCog(commands.Cog, name="Music"):
         locale = await get_locale(interaction.guild_id, self.bot.db)
         player = self.bot.get_player(interaction.guild_id)
         vc = interaction.guild.voice_client
+        if isinstance(interaction.user, discord.Member) and not interaction.user.guild_permissions.administrator:
+            user_voice = getattr(interaction.user, "voice", None)
+            if not user_voice or not user_voice.channel:
+                await interaction.followup.send(
+                    embed=error_embed(t("title.not_in_voice", locale), t("error.not_in_voice", locale)), ephemeral=True
+                )
+                return
+            if vc and vc.channel and user_voice.channel != vc.channel:
+                await interaction.followup.send(
+                    embed=error_embed(t("title.wrong_channel", locale), t("error.wrong_channel", locale, channel=getattr(vc.channel, "name", "voice"))), ephemeral=True
+                )
+                return
+            cfg = await self.bot.db.get_server_config(interaction.guild_id)
+            if not self._is_dj_or_admin(interaction, cfg):
+                await interaction.followup.send(
+                    embed=error_embed("DJ Required", t("error.dj_required", locale)), ephemeral=True
+                )
+                return
         if vc and vc.is_playing():
             vc.pause()
             player.pause()
@@ -1493,6 +1535,24 @@ class MusicCog(commands.Cog, name="Music"):
         locale = await get_locale(interaction.guild_id, self.bot.db)
         player = self.bot.get_player(interaction.guild_id)
         vc = interaction.guild.voice_client
+        if isinstance(interaction.user, discord.Member) and not interaction.user.guild_permissions.administrator:
+            user_voice = getattr(interaction.user, "voice", None)
+            if not user_voice or not user_voice.channel:
+                await interaction.followup.send(
+                    embed=error_embed(t("title.not_in_voice", locale), t("error.not_in_voice", locale)), ephemeral=True
+                )
+                return
+            if vc and vc.channel and user_voice.channel != vc.channel:
+                await interaction.followup.send(
+                    embed=error_embed(t("title.wrong_channel", locale), t("error.wrong_channel", locale, channel=getattr(vc.channel, "name", "voice"))), ephemeral=True
+                )
+                return
+            cfg = await self.bot.db.get_server_config(interaction.guild_id)
+            if not self._is_dj_or_admin(interaction, cfg):
+                await interaction.followup.send(
+                    embed=error_embed("DJ Required", t("error.dj_required", locale)), ephemeral=True
+                )
+                return
         if vc and vc.is_paused():
             vc.resume()
             player.resume()
@@ -1561,6 +1621,7 @@ class MusicCog(commands.Cog, name="Music"):
                 if rw:
                     rw.unregister(interaction.guild_id)
             player._was_skipped = True
+            player._bypass_track_loop_once = True
             vc.stop()
             label = "DJ Skip ⏭" if is_dj else "Skipped (Your Track) ⏭"
             await interaction.followup.send(
@@ -1599,6 +1660,7 @@ class MusicCog(commands.Cog, name="Music"):
                 if rw:
                     rw.unregister(interaction.guild_id)
             player._was_skipped = True
+            player._bypass_track_loop_once = True
             vc.stop()
             await interaction.followup.send(
                 embed=success_embed(

@@ -100,6 +100,8 @@ class RadioWatchdog:
             return
 
         player = self.bot.get_player(guild_id)
+        if getattr(player, "panic_frozen", False) is True:
+            return
         if not getattr(player, "is_radio_mode", False):
             self.unregister(guild_id)
             return

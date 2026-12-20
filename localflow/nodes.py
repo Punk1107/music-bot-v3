@@ -455,7 +455,7 @@ async def execute_node(
             return {"key": key, "value": val, "simulated": dry_run}, "out"
         if op == "increment":
             delta = float(params.get("delta", 1.0))
-            val = hub.kv.increment(guild_id, key, delta=delta) if not dry_run else delta
+            val = hub.kv.increment(guild_id, key, delta=delta, ttl=params.get("ttl")) if not dry_run else delta
             return {"key": key, "value": val, "simulated": dry_run}, "out"
         return {"key": key, "value": hub.kv.get(guild_id, key, params.get("default"))}, "out"
 
@@ -534,13 +534,25 @@ async def execute_node(
             if vc and getattr(vc, "source", None) and hasattr(vc.source, "volume"):
                 setattr(vc.source, "volume", new_vol)
         elif action == "MorphDSP" and player is not None and getattr(player, "dsp", None) is not None:
+            from dsp.filters import NIGHTMODE_PRESETS
+            valid_bass_exciter = ("subtle", "punch", "deep")
             changed = False
             if "nightmode" in params:
-                player.dsp.nightmode = params["nightmode"]
-                changed = True
+                raw_nm = params["nightmode"]
+                if raw_nm is None or raw_nm is False or (isinstance(raw_nm, str) and raw_nm.strip().lower() in ("", "off", "none", "disable")):
+                    player.dsp.nightmode = None
+                    changed = True
+                elif isinstance(raw_nm, str) and raw_nm.strip().lower() in NIGHTMODE_PRESETS:
+                    player.dsp.nightmode = raw_nm.strip().lower()
+                    changed = True
             if "bass_exciter" in params:
-                player.dsp.bass_exciter = params["bass_exciter"]
-                changed = True
+                raw_be = params["bass_exciter"]
+                if raw_be is None or raw_be is False or (isinstance(raw_be, str) and raw_be.strip().lower() in ("", "off", "none", "disable")):
+                    player.dsp.bass_exciter = None
+                    changed = True
+                elif isinstance(raw_be, str) and raw_be.strip().lower() in valid_bass_exciter:
+                    player.dsp.bass_exciter = raw_be.strip().lower()
+                    changed = True
             if changed and bot and getattr(bot, "seek", None) and hasattr(bot.seek, "hot_reload"):
                 if hasattr(bot, "track_task"):
                     bot.track_task(bot.seek.hot_reload(guild_id))
@@ -548,7 +560,7 @@ async def execute_node(
             party = getattr(bot, "party", None)
             sfx = str(params.get("sfx", "airhorn"))
             if party is not None and hasattr(party, "get_guild"):
-                party.get_guild(guild_id).soundboard.trigger(sfx)
+                party.get_guild(guild_id).soundboard.enqueue_sfx(sfx)
         elif action == "FailSimulated":
             raise RuntimeError(str(params.get("message", "Simulated action failure")))
         return {"action": action, "guild_id": guild_id, "ok": True}, "out"

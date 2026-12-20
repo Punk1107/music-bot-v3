@@ -243,6 +243,8 @@ class MusicControlView(discord.ui.View):
                 self.bot.radio_watchdog.unregister(self.guild_id)
         vc = self._vc(interaction)
         if vc and (vc.is_playing() or vc.is_paused()):
+            player._was_skipped = True
+            player._bypass_track_loop_once = True
             vc.stop()
         self._sync_buttons()
 
@@ -816,6 +818,8 @@ class VoteSkipView(discord.ui.View):
                 if getattr(self.bot, "radio_watchdog", None):
                     self.bot.radio_watchdog.unregister(self.guild_id)
             if vc and (vc.is_playing() or vc.is_paused()):
+                player._was_skipped = True
+                player._bypass_track_loop_once = True
                 vc.stop()
             if self._message:
                 try:
@@ -1409,6 +1413,8 @@ class CleanBoardControlView(discord.ui.View):
         guild = self.bot.get_guild(gid)
         vc = guild.voice_client if guild else None
         if vc and (vc.is_playing() or vc.is_paused()):
+            player._was_skipped = True
+            player._bypass_track_loop_once = True
             vc.stop()
         await self._update_board(interaction)
 

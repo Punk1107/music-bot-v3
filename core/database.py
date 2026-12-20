@@ -755,6 +755,7 @@ class DatabaseManager:
                         autocommit=False,
                         cursorclass=aiomysql.DictCursor,
                         connect_timeout=config.DB_CONNECT_TIMEOUT,
+                        init_command="SET SESSION time_zone = '+00:00'",
                     )
                     self.router.shard_pools.append(sp)
                 logger.info("✅ Initialised %d MySQL Shard Pool(s)", len(self.router.shard_pools))
@@ -763,7 +764,12 @@ class DatabaseManager:
 
     async def _init_mysql_schema(self) -> None:
         """Apply all Enterprise Normalized DDL statements across Master (and Shard) pools."""
-        target_pools = self.router.shard_pools if self.router.shard_pools else ([self.router.master_pool] if self.router.master_pool else [])
+        seen_ids: set[int] = set()
+        target_pools = []
+        for pool in ([self.router.master_pool] + list(self.router.shard_pools)):
+            if pool is not None and id(pool) not in seen_ids:
+                seen_ids.add(id(pool))
+                target_pools.append(pool)
         for pool in target_pools:
             async with pool.acquire() as conn:
                 async with conn.cursor() as cur:
@@ -2270,7 +2276,9 @@ class DatabaseManager:
                 await conn.commit()
                 return True
 
-            return bool(await self._run_mysql(_op, guild_id=guild_id))
+            replaced = bool(await self._run_mysql(_op, guild_id=guild_id))
+            if self._migration_mode != "dual_write":
+                return replaced
 
         async with self._sqlite_connect() as conn:
             cursor = await conn.execute(
@@ -2506,7 +2514,21 @@ class DatabaseManager:
                 )
                 return int(cur.lastrowid)
 
-            return await self._run_mysql(_op, guild_id=guild_id)
+            new_id = await self._run_mysql(_op, guild_id=guild_id)
+            if self._migration_mode != "dual_write":
+                return new_id
+            async with self._sqlite_connect() as conn:
+                await conn.execute(
+                    """
+                    INSERT INTO scheduled_tasks (
+                        guild_id, voice_channel_id, text_channel_id, user_id,
+                        scheduled_time, days_of_week, query, is_active
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, 1)
+                    """,
+                    (guild_id, voice_channel_id, text_channel_id, user_id, scheduled_time, clean_days, clean_query),
+                )
+                await conn.commit()
+            return new_id
 
         async with self._sqlite_connect() as conn:
             cur = await conn.execute(
@@ -2559,7 +2581,16 @@ class DatabaseManager:
                 )
                 return cur.rowcount > 0
 
-            return await self._run_mysql(_op, guild_id=guild_id)
+            deleted = await self._run_mysql(_op, guild_id=guild_id)
+            if self._migration_mode != "dual_write":
+                return deleted
+            async with self._sqlite_connect() as conn:
+                await conn.execute(
+                    "DELETE FROM scheduled_tasks WHERE id = ? AND guild_id = ?",
+                    (task_id, guild_id),
+                )
+                await conn.commit()
+            return deleted
 
         async with self._sqlite_connect() as conn:
             cur = await conn.execute(
@@ -2712,7 +2743,16 @@ class DatabaseManager:
                 )
                 return cur.rowcount > 0
 
-            return bool(await self._run_mysql(_op))
+            deactivated = bool(await self._run_mysql(_op))
+            if self._migration_mode != "dual_write":
+                return deactivated
+            async with self._sqlite_connect() as conn:
+                await conn.execute(
+                    "UPDATE scheduled_tasks SET is_active = 0 WHERE id = ?",
+                    (task_id,),
+                )
+                await conn.commit()
+            return deactivated
 
         async with self._sqlite_connect() as conn:
             cur = await conn.execute(
@@ -4031,7 +4071,8 @@ class DatabaseManager:
                     (guild_id, role_id, int(allow_mask), int(deny_mask)),
                 )
             await self._run_mysql(_op, guild_id=guild_id)
-            return
+            if self._migration_mode != "dual_write":
+                return
 
         async with self._sqlite_connect() as conn:
             await conn.execute(
@@ -4113,7 +4154,8 @@ class DatabaseManager:
                     ),
                 )
             await self._run_mysql(_op, guild_id=guild_id)
-            return
+            if self._migration_mode != "dual_write":
+                return
 
         async with self._sqlite_connect() as conn:
             await conn.execute(
@@ -4221,7 +4263,8 @@ class DatabaseManager:
                     (guild_id, user_id, track_url[:512], title[:255], int(position_sec), int(duration_sec)),
                 )
             await self._run_mysql(_op, guild_id=guild_id)
-            return
+            if self._migration_mode != "dual_write":
+                return
 
         async with self._sqlite_connect() as conn:
             await conn.execute(
@@ -4327,7 +4370,8 @@ class DatabaseManager:
                 except Exception:
                     pass
             await self._run_mysql(_op, guild_id=guild_id)
-            return
+            if self._migration_mode != "dual_write":
+                return
 
         async with self._sqlite_connect() as conn:
             try:

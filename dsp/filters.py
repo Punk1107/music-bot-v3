@@ -95,7 +95,15 @@ def build_surround_71_filter(mode: Optional[str]) -> Optional[str]:
         return None
     sofa_path = _find_local_sofa_file()
     if sofa_path and norm == "hrir71":
-        escaped = sofa_path.replace(":", "\\:")
+        escaped = (
+            sofa_path.replace("\\", "\\\\")
+            .replace(":", "\\:")
+            .replace("'", "\\'")
+            .replace(",", "\\,")
+            .replace(";", "\\;")
+            .replace("[", "\\[")
+            .replace("]", "\\]")
+        )
         return f"surround=chl_out=7.1,sofalizer=sofa={escaped}:type=freq:radius=1"
     return SURROUND_71_PRESETS[norm]
 

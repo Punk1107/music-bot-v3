@@ -217,6 +217,11 @@ class GuildBroadcaster:
         if station_name:
             self.station_name = station_name
         self.active = True
+        if loop is None:
+            try:
+                loop = asyncio.get_running_loop()
+            except RuntimeError:
+                loop = None
         self._loop = loop
 
     def stop(self) -> None:
@@ -414,23 +419,35 @@ function yinPitch(buf, sr){
   for(let t=tauMin;t<tauMax;t++){if(cmnd[t]<0.15){while(t+1<tauMax&&cmnd[t+1]<cmnd[t])t++; best=t; break;}}
   return best>0?(sr/best):0;
 }
+let activeTimer=null, activeCtx=null, activeStream=null;
+function stopKaraoke(){
+  if(activeTimer){clearInterval(activeTimer);activeTimer=null;}
+  if(activeCtx){activeCtx.close().catch(()=>{});activeCtx=null;}
+  if(activeStream){activeStream.getTracks().forEach(t=>t.stop());activeStream=null;}
+  document.getElementById('btn').textContent='🎙️ Start Mic Pitch Tracking';
+}
 document.getElementById('btn').onclick=async()=>{
-  const stream=await navigator.mediaDevices.getUserMedia({audio:true});
-  const ctx=new (window.AudioContext||window.webkitAudioContext)();
-  const src=ctx.createMediaStreamSource(stream), an=ctx.createAnalyser();
-  an.fftSize=2048; src.connect(an);
-  const buf=new Float32Array(an.fftSize);
-  setInterval(()=>{
-    an.getFloatTimeDomainData(buf);
-    const f=yinPitch(buf,ctx.sampleRate), fRef=parseFloat(document.getElementById('ref').value);
-    if(f>0){
-      let r=f/fRef; while(r>1.5)r*=0.5; while(r<0.67)r*=2;
-      const cents=1200*Math.log2(r), sc=100*Math.exp(-(cents*cents)/(2*35*35));
-      document.getElementById('score').textContent=sc.toFixed(0)+'%';
-      document.getElementById('freq').textContent=`Mic: ${f.toFixed(1)} Hz · Δ: ${cents.toFixed(1)} cents`;
-      document.getElementById('bar').style.width=sc.toFixed(1)+'%';
-    }
-  },80);
+  if(activeTimer){stopKaraoke();return;}
+  try{
+    activeStream=await navigator.mediaDevices.getUserMedia({audio:true});
+    activeCtx=new (window.AudioContext||window.webkitAudioContext)();
+    const src=activeCtx.createMediaStreamSource(activeStream), an=activeCtx.createAnalyser();
+    an.fftSize=2048; src.connect(an);
+    const buf=new Float32Array(an.fftSize);
+    document.getElementById('btn').textContent='⏹️ Stop Mic Pitch Tracking';
+    activeTimer=setInterval(()=>{
+      if(!activeCtx)return;
+      an.getFloatTimeDomainData(buf);
+      const f=yinPitch(buf,activeCtx.sampleRate), fRef=parseFloat(document.getElementById('ref').value);
+      if(f>0){
+        let r=f/fRef; while(r>1.5)r*=0.5; while(r<0.67)r*=2;
+        const cents=1200*Math.log2(r), sc=100*Math.exp(-(cents*cents)/(2*35*35));
+        document.getElementById('score').textContent=sc.toFixed(0)+'%';
+        document.getElementById('freq').textContent=`Mic: ${f.toFixed(1)} Hz · Δ: ${cents.toFixed(1)} cents`;
+        document.getElementById('bar').style.width=sc.toFixed(1)+'%';
+      }
+    },80);
+  }catch(e){stopKaraoke();}
 };
 </script>
 </body>

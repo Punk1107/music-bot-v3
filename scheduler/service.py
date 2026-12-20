@@ -55,6 +55,18 @@ class MusicSchedulerService:
         if rep not in ("daily", "weekdays", "once", "weekends"):
             rep = "daily"
 
+        clean_query = query.strip()
+        if clean_query.startswith(("http://", "https://")) or "://" in clean_query:
+            from core.validator import validate_url
+            is_safe, reason = await validate_url(clean_query, getattr(self.bot, "http_session", None))
+            if not is_safe:
+                raise ValueError(reason or "Blocked or unsafe URL")
+        else:
+            from core.validator import validate_search_query
+            is_safe, reason = validate_search_query(clean_query)
+            if not is_safe:
+                raise ValueError(reason or "Invalid search query")
+
         task_id = await self.bot.db.create_scheduled_task(
             guild_id=guild_id,
             voice_channel_id=voice_channel_id,
@@ -204,6 +216,11 @@ class MusicSchedulerService:
         if not track:
             if not task.query.startswith(("http://", "https://")):
                 logger.warning("Scheduled task #%d skipped: could not resolve query '%s'", task.id, task.query[:60])
+                return
+            from core.validator import validate_url
+            is_safe, reason = await validate_url(task.query, getattr(self.bot, "http_session", None))
+            if not is_safe:
+                logger.warning("Scheduled task #%d blocked unsafe URL '%s': %s", task.id, task.query[:60], reason)
                 return
             from models.track import Track
             track = Track(

@@ -4533,4 +4533,109 @@ class TestPhase5ServerAutomationAndGovernance:
         # 2026-12-20 is Sunday (dow=0); 2-7/2 = Tue(2), Thu(4), Sat(6) -> Sunday must NOT match!
         assert CronEvaluator.matches("0 12 * * 2-7/2", _dt.datetime(2026, 12, 20, 12, 0, tzinfo=_dt.timezone.utc)) is False
 
+    @pytest.mark.asyncio
+    async def test_round6_full_codebase_bugfix_regressions(self, tmp_path):
+        """Regression suite for Round 6 full-codebase bug fixes (Groups 1–4)."""
+        from core.audio import AudioEffectsProcessor
+        from core.ha_runtime import DoubleBufferHandover
+        from dsp import DSPState
+        from dsp.voice_ducker import VoiceDucker
+        from governance.voice_ops import StageChannelManager
+        from intelligence.recommender import MarkovRecommender
+        from localflow import LocalFlowHub, WorkflowBlueprint
+        from localflow.models import FlowEdge, FlowNode
+        from localflow.nodes import execute_node
+        from models.enums import LoopMode
+        from party.audio_fx import SoundboardOverlayQueue
+        from party.modes import MysteryDJState
+        from podcast.parser import parse_podcast_xml
+        from quiz.glicko2 import Glicko2Registry
+        from utils.embeds import request_channel_board_embed
+
+        # ── Group 1: Crossfade seek+speed offset, DoubleBufferHandover mismatch cleanup ──
+        aep = AudioEffectsProcessor()
+        opts = aep.build_ffmpeg_options(crossfade_secs=5, track_duration=100, seek_sec=50, speed=2.0)
+        # Remaining audio = (100 - 50) / 2.0 = 25s -> fade starts at 20s
+        assert "afade=t=out:st=20:d=5" in opts["options"]
+
+        dbh = DoubleBufferHandover(prefill_frames=2)
+        src = MagicMock()
+        src.read.return_value = b"\x00" * 3840
+        dbh.stage_source(1, "https://youtu.be/old", src)
+        assert dbh.pop_staged(1, "https://youtu.be/different") is None
+        assert src.cleanup.called
+
+        # ── Group 2: Podcast invalid image_url, Clean Board Mystery DJ & 1024-char clamp ──
+        rss = """<?xml version="1.0"?><rss><channel><title>Show</title>
+        <image><url>/relative/logo.png</url></image>
+        <item><title>Ep1</title><enclosure url="https://cdn.example.com/ep1.mp3" type="audio/mpeg"/></item>
+        </channel></rss>"""
+        show = parse_podcast_xml(rss)
+        assert show is not None and show.image_url is None
+
+        p = GuildPlayer(505)
+        p.now_playing = Track(title="Secret", url="https://youtu.be/sec", duration=120, requested_by_name="Alice")
+        p.mystery_dj = True
+        p.loop_mode = LoopMode.TRACK
+        for i in range(3):
+            await p.enqueue(Track(title=f"Track {i}", url="https://example.com/" + ("x" * 400)))
+        board_emb = request_channel_board_embed(p)
+        req_field = next(f for f in board_emb.fields if "Requested" in (f.name or ""))
+        assert req_field.value == "🎭 Mystery DJ"
+        up_next_field = next(f for f in board_emb.fields if "Up Next" in (f.name or ""))
+        assert len(up_next_field.value or "") <= 1024
+
+        # ── Group 3: VoiceDucker bot disconnect, Markov max_vocab, Glicko2 peek/filter, MysteryDJ cap ──
+        mock_bot = MagicMock()
+        mock_bot.user = MagicMock(id=999)
+        ducker = VoiceDucker(mock_bot)
+        ducker.set_user_speaking(77, 123, True)
+        bot_member = MagicMock(id=999, bot=True, guild=MagicMock(id=77))
+        await ducker.on_voice_state_update(bot_member, MagicMock(channel=MagicMock(id=1)), MagicMock(channel=None))
+        assert not ducker.is_speaking(77)
+
+        mk = MarkovRecommender(max_vocab=3)
+        for i in range(6):
+            mk.record_play(f"url_{i}")
+        assert mk.vocab_size <= 3
+
+        reg = Glicko2Registry()
+        peeked = reg.peek(42)
+        assert peeked.games_played == 0 and reg.leaderboard() == []
+        reg.record_match(1, 2)
+        assert len(reg.leaderboard()) == 2
+
+        ms = MysteryDJState(enabled=True)
+        for i in range(520):
+            ms.reveal_track(f"https://youtu.be/v{i}")
+        assert len(ms.revealed_urls) <= 500
+
+        # ── Group 4: PlaySoundboardOverlay enqueue_sfx, MorphDSP bool safety, start_from_node, Stage cooldown ──
+        lf_bot = MagicMock()
+        sb = SoundboardOverlayQueue()
+        lf_bot.party.get_guild.return_value = MagicMock(soundboard=sb)
+        lf_player = MagicMock()
+        lf_player.dsp = DSPState()
+        lf_bot.get_player.return_value = lf_player
+        lf_hub = LocalFlowHub(bot=lf_bot, data_dir=tmp_path / "lf6")
+
+        await execute_node("MusicAction", {"action": "PlaySoundboardOverlay", "sfx": "ding"}, {}, {}, hub=lf_hub, guild_id=1)
+        assert len(sb._frames) > 0
+        await execute_node("MusicAction", {"action": "MorphDSP", "nightmode": True}, {}, {}, hub=lf_hub, guild_id=1)
+        assert lf_player.dsp.nightmode is None  # bool rejected safely
+
+        bp_start = WorkflowBlueprint(
+            flow_id="f_start_check",
+            guild_id=1,
+            name="StartCheck",
+            nodes=[FlowNode("n1", "Trigger", "T"), FlowNode("n2", "AssertNode", "A", {"expect": "True"})],
+            edges=[FlowEdge("n1", "n2", "out")],
+        )
+        bad_rec = await lf_hub.engine.execute(bp_start, {}, start_from_node="nonexistent")
+        assert bad_rec.status == "error"
+
+        scm = StageChannelManager(topic_cooldown_sec=15.0)
+        assert scm._last_topic_update == float("-inf")
+
+
 

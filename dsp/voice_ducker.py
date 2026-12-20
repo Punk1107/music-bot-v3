@@ -99,6 +99,10 @@ class VoiceDucker:
         Removes speaking state when a DJ mutes/leaves, and supports mic-unmute ducking
         when the guild has enabled `player.dsp.voice_ducking`.
         """
+        if self.bot.user and member.id == self.bot.user.id:
+            if after.channel is None or before.channel != after.channel:
+                self.clear_guild(member.guild.id)
+            return
         if member.bot:
             return
         guild = member.guild
