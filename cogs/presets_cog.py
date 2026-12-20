@@ -312,6 +312,9 @@ class PresetsCog(commands.Cog, name="Presets"):
 
         player = self.bot.get_player(interaction.guild_id)
         _apply_preset(player, preset)
+        gov = getattr(self.bot, "governance", None)
+        if gov is not None and hasattr(gov, "get_guild"):
+            player.volume = gov.get_guild(interaction.guild_id).curfew.clamp_volume(player.volume)
 
         vc = interaction.guild.voice_client if interaction.guild else None
         if vc and vc.source and hasattr(vc.source, "volume"):

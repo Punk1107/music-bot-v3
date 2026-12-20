@@ -9,12 +9,15 @@ Zero third-party APIs or external crypto/storage dependencies.
 from __future__ import annotations
 
 import hashlib
+import hmac
 import io
 import json
 import logging
+import os
 import re
 import subprocess
 import time
+import unicodedata
 import zipfile
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -241,7 +244,7 @@ def export_mbotpkg(bundle_data: dict, passphrase: Optional[str] = None) -> bytes
     payload_sha = hashlib.sha256(raw_json).hexdigest()
 
     encrypted = bool(passphrase)
-    salt = hashlib.sha256(f"mbotpkg:{time.time_ns()}".encode()).digest()[:16] if encrypted else b""
+    salt = os.urandom(16) if encrypted else b""
     stored_bytes = _xor_keystream(raw_json, passphrase, salt) if encrypted and passphrase else raw_json
 
     manifest = {
@@ -261,27 +264,43 @@ def export_mbotpkg(bundle_data: dict, passphrase: Optional[str] = None) -> bytes
 
 
 def import_mbotpkg(pkg_bytes: bytes, passphrase: Optional[str] = None) -> Tuple[bool, Optional[dict], str]:
-    """Verify SHA-256 integrity, optionally decrypt, and unpack a `.mbotpkg` bundle."""
+    """Verify SHA-256 integrity, optionally decrypt, and unpack a `.mbotpkg` bundle (ZIP-bomb safe)."""
+    max_uncompressed = 20 * 1024 * 1024  # 20 MiB cap
     try:
         with zipfile.ZipFile(io.BytesIO(pkg_bytes), "r") as zf:
-            manifest = json.loads(zf.read("manifest.json").decode("utf-8"))
-            stored = zf.read("payload.bin")
+            m_info = zf.getinfo("manifest.json")
+            p_info = zf.getinfo("payload.bin")
+            if m_info.file_size > 1024 * 1024 or p_info.file_size > max_uncompressed:
+                return False, None, "Archive entry exceeds maximum safe size limit."
+            with zf.open(m_info, "r") as mf:
+                m_raw = mf.read(1024 * 1024 + 1)
+                if len(m_raw) > 1024 * 1024:
+                    return False, None, "Manifest exceeds maximum safe size."
+            with zf.open(p_info, "r") as pf:
+                stored = pf.read(max_uncompressed + 1)
+                if len(stored) > max_uncompressed:
+                    return False, None, "Payload exceeds maximum safe size."
+            manifest = json.loads(m_raw.decode("utf-8"))
     except Exception as exc:
         return False, None, f"Invalid .mbotpkg archive: {exc}"
 
-    if manifest.get("format") != "mbotpkg":
+    if not isinstance(manifest, dict) or manifest.get("format") != "mbotpkg":
         return False, None, "Unrecognized package format."
 
     if manifest.get("encrypted"):
         if not passphrase:
             return False, None, "Passphrase required for encrypted .mbotpkg."
-        salt = bytes.fromhex(manifest.get("salt_hex", ""))
+        try:
+            salt = bytes.fromhex(str(manifest.get("salt_hex", "")))
+        except ValueError as exc:
+            return False, None, f"Invalid encryption salt: {exc}"
         raw_json = _xor_keystream(stored, passphrase, salt)
     else:
         raw_json = stored
 
     actual_sha = hashlib.sha256(raw_json).hexdigest()
-    if actual_sha != manifest.get("payload_sha256"):
+    expected_sha = str(manifest.get("payload_sha256") or "")
+    if not expected_sha or not hmac.compare_digest(actual_sha, expected_sha):
         return False, None, "SHA-256 verification failed (wrong passphrase or corrupted archive)."
 
     try:
@@ -300,8 +319,15 @@ _NOISE_TOKENS_RE = re.compile(
 
 def _canonical_tokens(title: str) -> set[str]:
     cleaned = _NOISE_TOKENS_RE.sub(" ", title or "")
-    cleaned = re.sub(r"[^a-z0-9\s]", " ", cleaned.lower())
-    return {tok for tok in cleaned.split() if len(tok) >= 2}
+    # Preserve Unicode letters, digits, and combining marks (e.g. Thai vowels/tone marks)
+    kept_chars = []
+    for ch in cleaned.lower():
+        cat = unicodedata.category(ch)
+        if cat[0] in ("L", "N", "M"):
+            kept_chars.append(ch)
+        else:
+            kept_chars.append(" ")
+    return {tok for tok in "".join(kept_chars).split() if len(tok) >= 2}
 
 
 def score_replacement_candidate(original: Track, candidate: Track) -> float:

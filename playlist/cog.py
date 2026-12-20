@@ -81,7 +81,13 @@ class PlaylistCog(commands.Cog, name="Playlist"):
         if ok:
             embed = success_embed(
                 "Playlist Created",
-                t("playlist.created", locale, name=name, count=len(tracks)),
+                t(
+                    "playlist.created",
+                    locale,
+                    name=name,
+                    id=ok if isinstance(ok, int) and not isinstance(ok, bool) else name,
+                    is_public="Yes" if is_public else "No",
+                ),
             )
             await interaction.followup.send(embed=embed, ephemeral=True)
         else:
@@ -121,34 +127,42 @@ class PlaylistCog(commands.Cog, name="Playlist"):
                 )
                 return
         else:
+            from core.circuit_breaker import CircuitBreakerOpen
             q_str = query.strip()
             router = getattr(self.bot, "sources_router", None)
-            if router and hasattr(router, "is_supported") and router.is_supported(q_str):
-                resolved = await router.resolve(q_str, max_tracks=1)
-                track = resolved[0] if resolved else None
-            elif hasattr(self.bot, "spotify") and self.bot.spotify and self.bot.spotify.is_spotify_url(q_str) and self.bot.http_session:
-                if hasattr(self.bot, "sp_breaker") and self.bot.sp_breaker:
-                    sp_tracks = await self.bot.sp_breaker.call(
-                        self.bot.spotify.resolve, q_str, self.bot.http_session, self.bot.youtube
-                    )
-                else:
-                    sp_tracks = await self.bot.spotify.resolve(q_str, self.bot.http_session, self.bot.youtube)
-                track = sp_tracks[0] if sp_tracks else None
-            elif hasattr(self.bot, "youtube"):
-                if hasattr(self.bot.youtube, "is_youtube_url") and self.bot.youtube.is_youtube_url(q_str):
-                    if hasattr(self.bot, "yt_breaker") and self.bot.yt_breaker:
-                        track = await self.bot.yt_breaker.call(self.bot.youtube.get_track, q_str)
+            try:
+                if router and hasattr(router, "is_supported") and router.is_supported(q_str):
+                    resolved = await router.resolve(q_str, max_tracks=1)
+                    track = resolved[0] if resolved else None
+                elif hasattr(self.bot, "spotify") and self.bot.spotify and self.bot.spotify.is_spotify_url(q_str) and self.bot.http_session:
+                    if hasattr(self.bot, "sp_breaker") and self.bot.sp_breaker:
+                        sp_tracks = await self.bot.sp_breaker.call(
+                            self.bot.spotify.resolve, q_str, self.bot.http_session, self.bot.youtube
+                        )
                     else:
-                        track = await self.bot.youtube.get_track(q_str)
-                elif hasattr(self.bot.youtube, "search"):
-                    if hasattr(self.bot, "yt_breaker") and self.bot.yt_breaker:
-                        results = await self.bot.yt_breaker.call(self.bot.youtube.search, q_str, 1)
-                    else:
-                        results = await self.bot.youtube.search(q_str, 1)
-                    track = results[0] if results else None
-                elif hasattr(self.bot.youtube, "extract_tracks"):
-                    tracks, _ = await self.bot.youtube.extract_tracks(q_str, interaction.user)
-                    track = tracks[0] if tracks else None
+                        sp_tracks = await self.bot.spotify.resolve(q_str, self.bot.http_session, self.bot.youtube)
+                    track = sp_tracks[0] if sp_tracks else None
+                elif hasattr(self.bot, "youtube"):
+                    if hasattr(self.bot.youtube, "is_youtube_url") and self.bot.youtube.is_youtube_url(q_str):
+                        if hasattr(self.bot, "yt_breaker") and self.bot.yt_breaker:
+                            track = await self.bot.yt_breaker.call(self.bot.youtube.get_track, q_str)
+                        else:
+                            track = await self.bot.youtube.get_track(q_str)
+                    elif hasattr(self.bot.youtube, "search"):
+                        if hasattr(self.bot, "yt_breaker") and self.bot.yt_breaker:
+                            results = await self.bot.yt_breaker.call(self.bot.youtube.search, q_str, 1)
+                        else:
+                            results = await self.bot.youtube.search(q_str, 1)
+                        track = results[0] if results else None
+                    elif hasattr(self.bot.youtube, "extract_tracks"):
+                        tracks, _ = await self.bot.youtube.extract_tracks(q_str, interaction.user)
+                        track = tracks[0] if tracks else None
+            except CircuitBreakerOpen:
+                await interaction.followup.send(
+                    embed=error_embed("Service Busy", t("error.circuit_open", locale)),
+                    ephemeral=True,
+                )
+                return
             if not track:
                 await interaction.followup.send(
                     embed=error_embed("Track Not Found", "Could not resolve audio for that query."),
@@ -166,7 +180,7 @@ class PlaylistCog(commands.Cog, name="Playlist"):
         if ok:
             embed = success_embed(
                 "Track Added",
-                t("playlist.track_added", locale, title=track.title, playlist=name),
+                t("playlist.track_added", locale, title=track.title, name=name),
             )
             await interaction.followup.send(embed=embed, ephemeral=True)
         else:
@@ -202,7 +216,7 @@ class PlaylistCog(commands.Cog, name="Playlist"):
         if ok:
             embed = success_embed(
                 "Track Removed",
-                t("playlist.track_removed", locale, pos=position, playlist=name),
+                t("playlist.track_removed", locale, position=position, name=name),
             )
             await interaction.followup.send(embed=embed, ephemeral=True)
         else:
@@ -255,6 +269,11 @@ class PlaylistCog(commands.Cog, name="Playlist"):
         guild = interaction.guild
         vc: Any = guild.voice_client if guild else None
         if not vc or not vc.is_connected():
+            if vc is not None:
+                try:
+                    await vc.disconnect(force=True)
+                except Exception:
+                    pass
             vc = await channel.connect(self_deaf=True)
         elif vc.channel and vc.channel != channel:
             ch_name = getattr(vc.channel, "name", "voice")
@@ -313,7 +332,7 @@ class PlaylistCog(commands.Cog, name="Playlist"):
 
         embed = success_embed(
             "Playlist Queued",
-            t("playlist.loaded", locale, count=len(tracks), playlist=name),
+            t("playlist.loaded", locale, count=len(tracks), name=name),
         )
         await interaction.followup.send(embed=embed)
 
@@ -436,9 +455,22 @@ class PlaylistCog(commands.Cog, name="Playlist"):
             return
 
         healed = 0
+        http_sess = getattr(self.bot, "http_session", None)
         for idx, tr in enumerate(tracks):
-            # Probe URL reachability for dead/404 tracks
-            if not tr.url or tr.url.startswith("dead://"):
+            is_dead = (not tr.url) or tr.url.startswith("dead://")
+            if not is_dead and tr.url.startswith(("http://", "https://")) and http_sess is not None:
+                try:
+                    import aiohttp
+                    async with http_sess.head(
+                        tr.url,
+                        timeout=aiohttp.ClientTimeout(total=4.0),
+                        allow_redirects=True,
+                    ) as resp:
+                        if resp.status in (404, 410, 451):
+                            is_dead = True
+                except Exception:
+                    pass
+            if is_dead:
                 rep = await hub.healer.find_replacement(tr)
                 if rep:
                     tracks[idx] = rep
@@ -488,6 +520,12 @@ class PlaylistCog(commands.Cog, name="Playlist"):
             tr.requested_by_id = interaction.user.id
             tr.requested_by_name = interaction.user.display_name
         await player.extend(tracks)
+        import inspect
+        music_cog: Any = self.bot.cogs.get("Music")
+        if music_cog and inspect.iscoroutinefunction(getattr(music_cog, "_ensure_voice", None)):
+            vc = await music_cog._ensure_voice(interaction)
+            if vc and not vc.is_playing() and not vc.is_paused():
+                self.bot.track_task(music_cog._play_next(guild_id))
         await interaction.followup.send(
             embed=success_embed("💿 Queued from Local Library", f"Added **{len(tracks)}** lossless/CUE track(s) to queue."),
             ephemeral=True,
@@ -522,6 +560,12 @@ class PlaylistCog(commands.Cog, name="Playlist"):
             tr.requested_by_id = interaction.user.id
             tr.requested_by_name = interaction.user.display_name
         await player.extend(chosen)
+        import inspect
+        music_cog: Any = self.bot.cogs.get("Music")
+        if music_cog and inspect.iscoroutinefunction(getattr(music_cog, "_ensure_voice", None)):
+            vc = await music_cog._ensure_voice(interaction)
+            if vc and not vc.is_playing() and not vc.is_paused():
+                self.bot.track_task(music_cog._play_next(guild_id))
         mins, secs = divmod(total_dur, 60)
         await interaction.followup.send(
             embed=success_embed(

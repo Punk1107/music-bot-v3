@@ -8,6 +8,7 @@ offline execution while allowing clean, modular file separation.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 
@@ -35,8 +36,13 @@ def render_dashboard_html(port: int = 8080, api_secret: str = "") -> str:
     v3_studio_js = v3_studio_path.read_text(encoding="utf-8") if v3_studio_path.exists() else ""
     lf_js = lf_path.read_text(encoding="utf-8") if lf_path.exists() else ""
 
-    # Replace configuration placeholders
-    html = html.replace("{{PORT}}", str(port)).replace("{{API_SECRET}}", api_secret)
+    # Replace configuration placeholders (JSON-escaped to prevent script-breakout XSS)
+    safe_secret = json.dumps(str(api_secret)).replace("</", "<\\/")
+    html = (
+        html.replace("{{PORT}}", str(int(port)))
+        .replace('"{{API_SECRET}}"', safe_secret)
+        .replace("{{API_SECRET}}", safe_secret.strip('"'))
+    )
 
     # Inline CSS & JS for complete self-contained offline compliance
     if css:

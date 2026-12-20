@@ -138,7 +138,8 @@ class GuildPlayer:
         # ── Tier A: Auto Pause (F18) ──────────────────────────────────
         self.auto_paused: bool = False  # True when bot paused due to empty channel
         self.paused_at: Optional[datetime] = None  # Timestamp when playback was paused
-        self.total_paused_duration: float = 0.0    # Accumulated paused seconds
+        # One-shot bypass flag so /jump, /radio play, and replace-loads skip LoopMode.TRACK once
+        self._bypass_track_loop_once: bool = False
 
         # ── Tier A: Queue Undo Stack (F19) ────────────────────────────
         self.undo_stack: deque[UndoEntry] = deque(maxlen=5)
@@ -371,7 +372,10 @@ class GuildPlayer:
     async def finish_track(self) -> None:
         """Mark current track finished (stores to history for LOOP:TRACK)."""
         self.cancel_loop_ab()
-        if self.now_playing:
+        if self._bypass_track_loop_once:
+            self._bypass_track_loop_once = False
+            self._history_track = None
+        elif self.now_playing:
             self._history_track = self.now_playing
         self.now_playing        = None
         self.play_start_time    = None
@@ -485,6 +489,15 @@ class GuildPlayer:
             self.total_paused_duration = 0.0
         self._playback_speed = new_speed
 
+    @property
+    def total_paused_duration(self) -> float:
+        """Accumulated paused seconds backed directly by 9.19 Kahan compensated clock."""
+        return self._pause_kahan.total
+
+    @total_paused_duration.setter
+    def total_paused_duration(self, value: float) -> None:
+        self._pause_kahan.reset(max(0.0, float(value)))
+
     def pause(self) -> None:
         """Mark playback as paused and freeze elapsed timer."""
         if not self.paused_at:
@@ -495,7 +508,6 @@ class GuildPlayer:
         if self.paused_at:
             delta = (datetime.now(timezone.utc) - self.paused_at).total_seconds()
             self._pause_kahan.add(max(0.0, delta))
-            self.total_paused_duration = self._pause_kahan.total
             self.paused_at = None
 
     @property
@@ -691,10 +703,10 @@ class GuildPlayer:
         self.per_user_limit        = 0
         self._last_requested_by    = None
         self.is_radio_mode         = False
-        # Bug 1+3: advance play_seq so stale after_play callbacks no-op,
-        # and replace the playing lock (may be locked from a concurrent call).
+        # Bug 1+3: advance play_seq so stale after_play callbacks no-op.
+        # Keep the existing _playing_lock instance so in-flight callers never lose mutual exclusion.
         self._play_seq     += 1
-        self._playing_lock  = asyncio.Lock()
+        self._bypass_track_loop_once = False
         self._pending_play  = False
         # Perf-1: clear cached embed-color and progress step on full reset
         self._cached_base_color = None

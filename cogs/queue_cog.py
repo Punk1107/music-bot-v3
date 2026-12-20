@@ -228,7 +228,8 @@ class QueueCog(commands.Cog, name="Queue"):
                 limit_val = max(0, int(per_user_limit))
                 player.per_user_limit = limit_val
                 limit_str = str(limit_val) if limit_val > 0 else "Unlimited"
-                changes.append(t("queue.limit_changed", locale, limit=limit_str))
+                status_str = "Enabled" if limit_val > 0 else "Unlimited"
+                changes.append(t("queue.limit_changed", locale, limit=limit_str, status=status_str))
 
             embed = success_embed("Queue Settings Updated", "\n".join(changes))
             await interaction.followup.send(embed=embed)
@@ -766,6 +767,7 @@ class QueueCog(commands.Cog, name="Queue"):
                 )
             if vc:
                 if vc.is_playing() or vc.is_paused():
+                    player._bypass_track_loop_once = True
                     vc.stop()  # triggers _play_next via after_play callback
                 else:
                     music_cog = self.bot.get_cog("Music")
@@ -836,6 +838,7 @@ class QueueCog(commands.Cog, name="Queue"):
         if vc:
             if vc.is_playing() or vc.is_paused():
                 player._was_skipped = True
+                player._bypass_track_loop_once = True
                 vc.stop()  # after_play fires _play_next which picks up the jumped-to track
             else:
                 music_cog = self.bot.get_cog("Music")
@@ -1026,6 +1029,7 @@ class QueueCog(commands.Cog, name="Queue"):
         await player.extend(tracks)
 
         if mode == "replace" and was_active and vc:
+            player._bypass_track_loop_once = True
             vc.stop()
 
         if vc and vc.channel:

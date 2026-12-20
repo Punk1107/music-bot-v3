@@ -4227,3 +4227,193 @@ class TestPhase5ServerAutomationAndGovernance:
         await cast(Any, pl_cog.fit.callback)(pl_cog, pl_inter, name="AuditMix", minutes=4)
         assert len(pl_player) >= 1
         await db.close()
+
+    @pytest.mark.asyncio
+    async def test_round4_full_codebase_bugfix_regressions(self, tmp_path):
+        """Regression suite for Round 4 full-codebase bug fixes (Groups 1–5)."""
+        import datetime as _dt
+        import math
+        import shlex
+        from core.audio import AudioEffectsProcessor
+        from core.database import DatabaseManager
+        from core.stability import DeadTaskWatchdog
+        from core.validator import validate_url
+        from dsp import DSPState
+        from dsp.math_ops import fold_bpm_ratio, linkwitz_riley_4th_hpf_mag_sq
+        from governance.rbac_audit import Capability, MerkleAuditLog, RBACMatrix
+        from localflow import LocalFlowHub, WorkflowBlueprint
+        from localflow.engine import NodeExecutionTrace, PriorityFlowQueue, WorkflowProfiler
+        from localflow.expressions import SafeExpressionEvaluator
+        from localflow.triggers import CronEvaluator
+        from lyrics.service import _pick_subtitle_url
+        from models.enums import AudioEffect, AudioQuality, LoopMode
+        from party.audio_fx import score_karaoke_pitch
+        from party.voting import solve_schulze_beatpath
+        from quiz.engine import QuizSession
+        from quiz.glicko2 import QuizTournamentBracket, Glicko2Player, glicko2_update
+        from scripts.backup_manager import _split_sql_statements
+        from storage.archival import _canonical_tokens, import_mbotpkg
+        from storage.chunk_store import RabinKarpChunkStore
+        from storage.parsers import parse_cue_sheet
+
+        # ── Group 1: Database, SQLite isolation, Quiz favorites, SQL splitter ──
+        db = DatabaseManager(str(tmp_path / "r4.db"), migration_mode="sqlite_fallback")
+        await db.initialise()
+        t_fav = Track(title="Quiz Song", url="https://youtu.be/q1", duration=180)
+        await db.add_favorite(99, 100, "Fav1", t_fav)
+        picked = await db.get_random_quiz_track(100, source="favorites")
+        assert picked is not None and picked.url == "https://youtu.be/q1"
+
+        # SQLite list_playlists(include_public=True) must NOT leak Guild A's guild-public playlist to Guild B
+        await db.create_playlist(10, 100, "GuildAOnly", [t_fav], scope="guild", is_public=True)
+        guild_b_pls = await db.list_playlists(20, 200, include_public=True)
+        assert not any(p["name"] == "GuildAOnly" for p in guild_b_pls)
+
+        # SQLite release_scheduled_task_lock must clear locked_by
+        tid = await db.add_scheduled_task(100, 111, 222, 10, "12:00", "lofi", "daily")
+        await db.claim_due_scheduled_tasks(
+            worker_id="worker-old",
+            now_utc=_dt.datetime(2026, 1, 1, 12, 0, tzinfo=_dt.timezone.utc),
+        )
+        await db.release_scheduled_task_lock(tid)
+        async with db._sqlite_connect() as conn:
+            cur = await conn.execute("SELECT locked_by FROM scheduled_tasks WHERE id = ?", (tid,))
+            row = await cur.fetchone()
+            assert row is not None and row["locked_by"] is None
+        await db.close()
+
+        stmts = _split_sql_statements(
+            "INSERT INTO t VALUES ('a;b');\nDELIMITER ;;\nCREATE TRIGGER x BEGIN SELECT 1; END;;\nDELIMITER ;\nSELECT 2;"
+        )
+        assert len(stmts) == 3 and "'a;b'" in stmts[0]
+
+        # ── Group 2: Player Kahan pause reset, Lock stability, Watchdog, SSRF ──
+        p = GuildPlayer(777)
+        lock_before = p._playing_lock
+        p.now_playing = t_fav
+        p.paused_at = _dt.datetime.now(_dt.timezone.utc) - _dt.timedelta(seconds=45)
+        p.resume()
+        assert p.total_paused_duration >= 44.0
+        await p.finish_track()
+        assert p.total_paused_duration == 0.0
+        p.paused_at = _dt.datetime.now(_dt.timezone.utc) - _dt.timedelta(seconds=2)
+        p.resume()
+        assert p.total_paused_duration < 10.0  # Must NOT jump back to 47s!
+        p.reset()
+        assert p._playing_lock is lock_before  # Never replaced on reset
+
+        # DeadTaskWatchdog calls .start() (not .restart()) on stopped loops
+        wd = DeadTaskWatchdog(interval=60)
+        dead_loop = MagicMock()
+        dead_loop.is_running.return_value = False
+        wd.register(dead_loop, "test_dead")
+        wd._tasks[0].last_restarted = 0.0
+        await wd.tick()
+        dead_loop.start.assert_called_once()
+
+        # SSRF & blacklist bypass protections
+        ok, _ = await validate_url("file:///etc/passwd.mp3")
+        assert ok is False
+        ok, _ = await validate_url("http://127.0.0.1:8080/a.mp3")
+        assert ok is False
+        ok, _ = await validate_url("http://169.254.169.254/latest/meta-data.mp3")
+        assert ok is False
+        ok, _ = await validate_url("https://sub.pornhub.com:443/video")
+        assert ok is False
+
+        # ── Group 3: LoopMode.TRACK one-shot bypass ──
+        p.loop_mode = LoopMode.TRACK
+        p.now_playing = t_fav
+        p._bypass_track_loop_once = True
+        await p.finish_track()
+        assert p._history_track is None and p._bypass_track_loop_once is False
+
+        # ── Group 4: FFmpeg VOCAL_BOOST & quoted -af, DSP denoise, math, lyrics, quiz, party ──
+        aep = AudioEffectsProcessor()
+        opts = aep.build_ffmpeg_options(effects=[AudioEffect.VOCAL_BOOST], quality=AudioQuality.HIGH)
+        assert "afftfilt" not in opts["options"]
+        tokens = shlex.split(opts["options"])
+        assert "-af" in tokens
+
+        dsp = DSPState(denoise="strong")
+        assert dsp.has_active_ffmpeg_dsp() is True
+        assert any("Denoise" in lbl for lbl in dsp.active_labels())
+        assert DSPState.from_dict(dsp.to_dict()).denoise == "strong"
+        dsp.reset()
+        assert dsp.denoise is None
+
+        assert fold_bpm_ratio(120.0, math.inf) == 1.0
+        assert linkwitz_riley_4th_hpf_mag_sq(1e100, 25.0) == pytest.approx(1.0)
+        assert _pick_subtitle_url(None, {"en": [{"ext": "vtt", "url": "https://ex/s.vtt"}]}) == ("https://ex/s.vtt", True)  # type: ignore[arg-type]
+
+        # Quiz double-score prevention & BYE match protection
+        qs = QuizSession(bot=MagicMock(), guild_id=1, channel=MagicMock())
+        qs.current_track = t_fav
+        qs.correct_index = 0
+        qs.round_active = True
+        u = MagicMock(id=42, display_name="Player")
+        assert qs.register_answer(u, 0) is True
+        assert qs.register_text_guess(u, "Quiz Song") is False
+
+        br = QuizTournamentBracket([101, 102, 103])
+        bye_m = next(m for m in br.matches if m.player_b is None)
+        assert br.record_match_winner(bye_m.match_id, None) is False  # type: ignore[arg-type]
+        g_upd = glicko2_update(Glicko2Player(user_id=1, rating=1500), [(Glicko2Player(user_id=2, rating=50000), 1.0)], tau=0.0)
+        assert math.isfinite(g_upd.rating)
+
+        # Schulze dense ranking & Karaoke NaN/Inf safety
+        ranking, _, _ = solve_schulze_beatpath(3, [[99, 99, 99, 2]])
+        assert ranking[0] == 2
+        assert score_karaoke_pitch(math.inf, 440.0) == (0.0, 0.0)
+        assert score_karaoke_pitch(math.nan, 440.0) == (0.0, 0.0)
+
+        # ── Group 5: RBAC, Merkle, Storage traversal/Thai, LocalFlow sandbox/XSS/PQ ──
+        rbac = RBACMatrix()
+        rbac.set_role_masks(10, allow_mask=int(Capability.PLAY))
+        assert rbac.has_capability([10], Capability.PLAY) is True
+        assert rbac.has_capability([10], Capability.ALL_ADMIN) is False
+
+        audit = MerkleAuditLog(max_memory=3)
+        for i in range(5):
+            audit.append(1, f"act_{i}", "ent")
+        assert audit._records[-1].seq == 5
+        from governance.rbac_audit import AuditRecord, compute_merkle_hash
+        forged_genesis = AuditRecord(
+            seq=1, timestamp="2026-01-01T00:00:00Z", actor_id=1, action="x", entity="y",
+            payload_json="{}", prev_hash="f" * 64,
+            record_hash=compute_merkle_hash("f" * 64, "2026-01-01T00:00:00Z", 1, "{}"),
+        )
+        valid_chain, bad_seq = MerkleAuditLog.verify_records([forged_genesis])
+        assert valid_chain is False and bad_seq == 1
+
+        # .cue path traversal blocked, chunk store integrity, mbotpkg bad archive, Thai tokens
+        cue_entries = parse_cue_sheet('FILE "../../etc/passwd" WAVE\nTRACK 01 AUDIO\nTITLE "T1"\nINDEX 01 00:00:00\n', base_dir=tmp_path)
+        assert cue_entries and Path(cue_entries[0].audio_file).resolve().is_relative_to(tmp_path.resolve())
+        cs = RabinKarpChunkStore(tmp_path / "chunks")
+        cs.store_bytes("../evil", b"hello world" * 200)
+        assert not (tmp_path / "evil.json").exists()
+        ok_pkg, _, _ = import_mbotpkg(b"not-a-zip")
+        assert ok_pkg is False
+        assert "ความรัก" in _canonical_tokens("เพลง ความรัก (Official MV)")
+
+        # LocalFlow sandbox DoS, $env, SVG XSS, PriorityFlowQueue, cross-guild flow_id, Cron
+        with pytest.raises(ValueError):
+            SafeExpressionEvaluator.evaluate("'x' * 1000000", {})
+        with pytest.raises(ValueError):
+            SafeExpressionEvaluator.evaluate("10000000 ** 10", {})
+        assert SafeExpressionEvaluator.evaluate("$env.mode", {"env": {"mode": "prod"}}) == "prod"
+        svg = WorkflowProfiler().render_flamegraph_svg([NodeExecutionTrace("<script>alert(1)</script>", "Action", "ok", 1.0)])
+        assert "<script>" not in svg and "&lt;script&gt;" in svg
+
+        pq = PriorityFlowQueue(max_size=2, drop_policy="drop_oldest")
+        pq.enqueue("CRITICAL", {"id": 1})
+        pq.enqueue("CRITICAL", {"id": 2})
+        assert pq.enqueue("LOW", {"id": 3}) is False  # Must NOT evict CRITICAL for LOW!
+
+        lf_hub = LocalFlowHub(data_dir=tmp_path / "flows")
+        lf_hub.save_workflow(WorkflowBlueprint(flow_id="shared_id", guild_id=100, name="G1"))
+        with pytest.raises(ValueError):
+            lf_hub.save_workflow(WorkflowBlueprint(flow_id="shared_id", guild_id=200, name="Hijack"))
+
+        assert CronEvaluator.matches("10/5 * * * 7", _dt.datetime(2026, 12, 20, 9, 15, tzinfo=_dt.timezone.utc)) is True
+

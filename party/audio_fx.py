@@ -216,7 +216,10 @@ class GuildBroadcaster:
         self.active = False
         for q in list(self._subscribers):
             try:
-                q.put_nowait(b"")
+                if self._loop and self._loop.is_running():
+                    self._loop.call_soon_threadsafe(self._enqueue_drop_oldest, q, b"")
+                else:
+                    self._enqueue_drop_oldest(q, b"")
             except Exception:
                 pass
         self._subscribers.clear()
@@ -331,10 +334,12 @@ def score_karaoke_pitch(
         score   = 100 · exp(-Δ_cents² / (2·σ_c²))
     Returns (delta_cents, accuracy_percent).
     """
-    if f_mic <= 0.0 or f_ref <= 0.0:
+    if not (math.isfinite(f_mic) and math.isfinite(f_ref)) or f_mic <= 0.0 or f_ref <= 0.0:
         return (0.0, 0.0)
     # Fold octaves so singing an octave above/below reference still scores fairly
     ratio = f_mic / f_ref
+    if not math.isfinite(ratio) or ratio <= 0.0:
+        return (0.0, 0.0)
     while ratio > 1.5:
         ratio *= 0.5
     while ratio < 0.67:

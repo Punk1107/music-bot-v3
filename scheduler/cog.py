@@ -82,7 +82,7 @@ class SchedulerCog(commands.Cog, name="Scheduler"):
 
         locale = await get_locale(guild.id, self.bot.db) if hasattr(self.bot, "db") else "en"
         if not _is_admin(interaction.user):
-            await interaction.followup.send(f"❌ {t('error.admin_only', locale)}", ephemeral=True)
+            await interaction.followup.send(f"❌ {t('error.dj_required', locale)}", ephemeral=True)
             return
 
         # Voice channel resolution
@@ -138,7 +138,7 @@ class SchedulerCog(commands.Cog, name="Scheduler"):
 
         locale = await get_locale(guild.id, self.bot.db) if hasattr(self.bot, "db") else "en"
         if not _is_admin(interaction.user):
-            await interaction.followup.send(f"❌ {t('error.admin_only', locale)}", ephemeral=True)
+            await interaction.followup.send(f"❌ {t('error.dj_required', locale)}", ephemeral=True)
             return
         tasks = await self.service.list_tasks(guild.id)
         if not tasks:
@@ -156,7 +156,10 @@ class SchedulerCog(commands.Cog, name="Scheduler"):
                 f"**#{task_item.id}** `[{task_item.scheduled_time}]` ({task_item.days_of_week.capitalize()}) — **{task_item.query[:35]}**\n"
                 f"└ Channel: <#{task_item.voice_channel_id}> · Status: {status}"
             )
-        embed.description = "\n\n".join(lines)
+        desc = "\n\n".join(lines)
+        if len(desc) > 4096:
+            desc = desc[:4080].rsplit("\n", 1)[0] + "\n*…truncated*"
+        embed.description = desc
         embed.set_footer(text="Use /schedule remove <task_id> to delete an alarm.")
 
         await interaction.followup.send(embed=embed, ephemeral=True)
@@ -172,7 +175,7 @@ class SchedulerCog(commands.Cog, name="Scheduler"):
 
         locale = await get_locale(guild.id, self.bot.db) if hasattr(self.bot, "db") else "en"
         if not _is_admin(interaction.user):
-            await interaction.followup.send(f"❌ {t('error.admin_only', locale)}", ephemeral=True)
+            await interaction.followup.send(f"❌ {t('error.dj_required', locale)}", ephemeral=True)
             return
         ok = await self.service.delete_task(guild.id, task_id)
         if ok:
@@ -204,7 +207,7 @@ class SchedulerCog(commands.Cog, name="Scheduler"):
             return
         locale = await get_locale(guild.id, self.bot.db) if hasattr(self.bot, "db") else "en"
         if not _is_admin(interaction.user):
-            await interaction.followup.send(f"❌ {t('error.admin_only', locale)}", ephemeral=True)
+            await interaction.followup.send(f"❌ {t('error.dj_required', locale)}", ephemeral=True)
             return
 
         gov = getattr(self.bot, "governance", None)

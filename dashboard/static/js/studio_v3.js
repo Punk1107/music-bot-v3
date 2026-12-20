@@ -513,7 +513,7 @@
           }
         }
       } catch (_) {}
-    }, 1000);
+    }, 3000);
   }
 
   if (document.readyState === 'loading') {

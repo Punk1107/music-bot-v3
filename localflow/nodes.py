@@ -59,6 +59,10 @@ class WorkflowKVStore:
 
     def set(self, guild_id: int, key: str, value: Any, ttl: Optional[float] = None, now: Optional[float] = None) -> Any:
         t = now if now is not None else time.monotonic()
+        if len(self._store) > 512:
+            expired = [k for k, (_, exp_t) in self._store.items() if exp_t is not None and t >= exp_t]
+            for ek in expired:
+                self._store.pop(ek, None)
         exp = (t + float(ttl)) if ttl is not None and ttl > 0 else None
         self._store[(guild_id, key)] = (value, exp)
         return value
@@ -181,10 +185,16 @@ class SandboxedFileNode:
             p.write_text(json.dumps(content, indent=2, ensure_ascii=False), encoding="utf-8")
         elif p.suffix.lower() == ".csv" and isinstance(content, list):
             buf = io.StringIO()
-            if content and isinstance(content[0], dict):
-                w = csv.DictWriter(buf, fieldnames=list(content[0].keys()))
+            dict_rows = [r for r in content if isinstance(r, dict)]
+            if dict_rows:
+                fieldnames: List[str] = []
+                for r in dict_rows:
+                    for k in r.keys():
+                        if k not in fieldnames:
+                            fieldnames.append(k)
+                w = csv.DictWriter(buf, fieldnames=fieldnames, extrasaction="ignore")
                 w.writeheader()
-                w.writerows(content)
+                w.writerows(dict_rows)
             p.write_text(buf.getvalue(), encoding="utf-8")
         else:
             p.write_text(str(content), encoding="utf-8")
@@ -206,7 +216,8 @@ class ABTrafficSplitter:
     """Feature 8.38: Deterministic 64-bit hashed A/B router + local conversion lift tracker."""
 
     def __init__(self) -> None:
-        self._outcomes: Dict[str, Dict[str, List[int]]] = defaultdict(lambda: defaultdict(list))
+        # experiment_id -> branch -> [total_count, success_count] (O(1) bounded memory)
+        self._outcomes: Dict[str, Dict[str, List[int]]] = defaultdict(lambda: defaultdict(lambda: [0, 0]))
 
     @staticmethod
     def bucket_for(guild_id: int, experiment_id: str) -> int:
@@ -220,14 +231,17 @@ class ABTrafficSplitter:
         return "branch_a" if b < max(0, min(100, int(split_a_pct))) else "branch_b"
 
     def record_outcome(self, experiment_id: str, branch: str, completed: bool) -> None:
-        self._outcomes[experiment_id][branch].append(1 if completed else 0)
+        stats = self._outcomes[experiment_id][branch]
+        stats[0] += 1
+        if completed:
+            stats[1] += 1
 
     def lift_report(self, experiment_id: str) -> dict:
-        a = self._outcomes[experiment_id].get("branch_a", [])
-        b = self._outcomes[experiment_id].get("branch_b", [])
-        ra = (sum(a) / len(a)) if a else 0.0
-        rb = (sum(b) / len(b)) if b else 0.0
-        return {"rate_a": round(ra, 4), "rate_b": round(rb, 4), "lift": round(rb - ra, 4), "n_a": len(a), "n_b": len(b)}
+        a_tot, a_ok = self._outcomes[experiment_id].get("branch_a", [0, 0])
+        b_tot, b_ok = self._outcomes[experiment_id].get("branch_b", [0, 0])
+        ra = (a_ok / a_tot) if a_tot else 0.0
+        rb = (b_ok / b_tot) if b_tot else 0.0
+        return {"rate_a": round(ra, 4), "rate_b": round(rb, 4), "lift": round(rb - ra, 4), "n_a": a_tot, "n_b": b_tot}
 
 
 # ── 8.24 Functional ETL Helpers ──────────────────────────────────────────────
@@ -273,11 +287,20 @@ def run_etl_node(op: str, items: List[Any], params: Dict[str, Any], ctx: Dict[st
     if op_l == "sort":
         keys = params.get("keys") or [params.get("key", "id")]
         reverse = bool(params.get("reverse", False))
-        return sorted(
-            items,
-            key=lambda it: tuple((it.get(k, "") if isinstance(it, dict) else it) for k in keys),
-            reverse=reverse,
-        )
+
+        def _safe_sort_key(it: Any) -> Tuple[Any, ...]:
+            parts: List[Any] = []
+            for k in keys:
+                val = it.get(k) if isinstance(it, dict) else it
+                if val is None:
+                    parts.append((1, "", 0.0, ""))
+                elif isinstance(val, (int, float)) and not isinstance(val, bool):
+                    parts.append((0, "num", float(val), ""))
+                else:
+                    parts.append((0, "str", 0.0, str(val)))
+            return tuple(parts)
+
+        return sorted(items, key=_safe_sort_key, reverse=reverse)
     if op_l == "dedupe":
         key = params.get("key")
         seen = set()
@@ -497,11 +520,32 @@ async def execute_node(
             return {"action": action, "params": params, "simulated": True}, "out"
         bot = getattr(hub, "bot", None)
         player = bot.get_player(guild_id) if (bot and hasattr(bot, "get_player")) else None
+        guild = bot.get_guild(guild_id) if (bot and hasattr(bot, "get_guild")) else None
+        vc = guild.voice_client if guild else None
         if action == "SetVolume" and player is not None:
-            player.volume = max(0.0, min(2.0, float(params.get("volume", 1.0))))
+            new_vol = max(0.0, min(2.0, float(params.get("volume", 1.0))))
+            gov = getattr(bot, "governance", None)
+            if gov is not None and hasattr(gov, "get_guild"):
+                new_vol = gov.get_guild(guild_id).curfew.clamp_volume(new_vol)
+            player.volume = new_vol
+            if vc and getattr(vc, "source", None) and hasattr(vc.source, "volume"):
+                setattr(vc.source, "volume", new_vol)
         elif action == "MorphDSP" and player is not None and getattr(player, "dsp", None) is not None:
+            changed = False
             if "nightmode" in params:
                 player.dsp.nightmode = params["nightmode"]
+                changed = True
+            if "bass_exciter" in params:
+                player.dsp.bass_exciter = params["bass_exciter"]
+                changed = True
+            if changed and bot and getattr(bot, "seek", None) and hasattr(bot.seek, "hot_reload"):
+                if hasattr(bot, "track_task"):
+                    bot.track_task(bot.seek.hot_reload(guild_id))
+        elif action == "PlaySoundboardOverlay" and bot is not None:
+            party = getattr(bot, "party", None)
+            sfx = str(params.get("sfx", "airhorn"))
+            if party is not None and hasattr(party, "get_guild"):
+                party.get_guild(guild_id).soundboard.trigger(sfx)
         elif action == "FailSimulated":
             raise RuntimeError(str(params.get("message", "Simulated action failure")))
         return {"action": action, "guild_id": guild_id, "ok": True}, "out"

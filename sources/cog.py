@@ -55,7 +55,7 @@ class SCSearchSelect(discord.ui.Select):
             discord.SelectOption(
                 label       = truncate(t.title, 95),
                 value       = str(i),
-                description = f"{t.uploader} • {t.duration_str}" if t.duration else t.uploader,
+                description = truncate(f"{t.uploader} • {t.duration_str}" if t.duration else (t.uploader or ""), 100),
                 emoji       = "🔊",
             )
             for i, t in enumerate(tracks)

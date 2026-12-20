@@ -15,6 +15,7 @@ V3 / Gen 5.0 additions:
 from __future__ import annotations
 
 import asyncio
+import hmac
 import json
 import logging
 import time
@@ -153,6 +154,10 @@ _DASHBOARD_HTML = """\
       return 'dot-red';
     }
 
+    function escHtml(v) {
+      return String(v ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
+    }
+
     function connect() {
       ws = new WebSocket(wsProto + '://' + location.host + '/ws/stats');
       ws.onopen = () => {
@@ -180,8 +185,8 @@ _DASHBOARD_HTML = """\
           tbody.innerHTML = '<tr><td colspan="4" style="color:var(--muted);text-align:center">No active sessions</td></tr>';
         } else {
           tbody.innerHTML = sessions.map(s => {
-            const title = s.now_playing ? `▶ ${s.now_playing.title.substring(0,50)}` : '<em style="color:var(--muted)">Idle</em>';
-            return `<tr><td>${s.guild_name || s.guild_id}</td><td>${title}</td><td>${s.queue_size}</td><td>${Math.round(s.volume*100)}%</td></tr>`;
+            const title = s.now_playing ? `▶ ${escHtml(String(s.now_playing.title || '').substring(0,50))}` : '<em style="color:var(--muted)">Idle</em>';
+            return `<tr><td>${escHtml(s.guild_name || s.guild_id)}</td><td>${title}</td><td>${Number(s.queue_size) || 0}</td><td>${Math.round((Number(s.volume) || 0)*100)}%</td></tr>`;
           }).join('');
         }
       };
@@ -211,7 +216,11 @@ class _IPRateLimiter:
     def check(self, ip: str) -> bool:
         """Return True if allowed, False if rate-limited."""
         now = time.monotonic()
-        dq  = self._hits[ip]
+        if len(self._hits) > 1024 and ip not in self._hits:
+            stale = [k for k, v in self._hits.items() if not v or (now - v[-1]) > self.window]
+            for sk in stale[:512]:
+                self._hits.pop(sk, None)
+        dq = self._hits[ip]
         while dq and now - dq[0] > self.window:
             dq.popleft()
         if len(dq) >= self.max_req:
@@ -265,7 +274,12 @@ class WebServer:
     @web.middleware
     async def _cors_mw(self, request: web.Request, handler) -> web.Response:
         resp = await handler(request)
-        resp.headers["Access-Control-Allow-Origin"]  = "*"
+        origin = request.headers.get("Origin", "")
+        if not config.API_SECRET:
+            resp.headers["Access-Control-Allow-Origin"] = "*"
+        elif origin.startswith(("http://localhost", "http://127.0.0.1", "https://localhost", "https://127.0.0.1")):
+            resp.headers["Access-Control-Allow-Origin"] = origin
+            resp.headers["Vary"] = "Origin"
         resp.headers["Access-Control-Allow-Headers"] = "Authorization, Content-Type"
         return resp
 
@@ -276,7 +290,7 @@ class WebServer:
         if not config.API_SECRET:
             return True
         auth = request.headers.get("Authorization", "")
-        return auth == f"Bearer {config.API_SECRET}"
+        return hmac.compare_digest(auth, f"Bearer {config.API_SECRET}")
 
     # ── Route setup ───────────────────────────────────────────────────────────
 
@@ -335,12 +349,13 @@ class WebServer:
         if not bc.active:
             raise web.HTTPNotFound(text="Broadcast is not active for this server. Run /radio broadcast start.")
 
+        safe_icy_name = str(bc.station_name or "Music Bot Live").replace("\r", "").replace("\n", "")[:100]
         resp = web.StreamResponse(
             status=200,
             headers={
                 "Content-Type": "audio/wav",
                 "Cache-Control": "no-cache, no-store",
-                "icy-name": bc.station_name,
+                "icy-name": safe_icy_name,
                 "icy-br": "1536",
                 "icy-sr": "48000",
             },
@@ -390,8 +405,8 @@ class WebServer:
         except (ValueError, KeyError):
             raise web.HTTPBadRequest(text='{"error":"invalid_guild_id"}', content_type="application/json")
 
-        player = self.bot.get_player(gid)
-        if not player.now_playing:
+        player = self.bot._players.get(gid)
+        if not player or not player.now_playing:
             return web.json_response({"now_playing": None})
 
         t = player.now_playing
@@ -418,8 +433,10 @@ class WebServer:
         except (ValueError, KeyError):
             raise web.HTTPBadRequest(text='{"error":"invalid_guild_id"}', content_type="application/json")
 
-        player = self.bot.get_player(gid)
-        queue  = player.queue
+        player = self.bot._players.get(gid)
+        if not player:
+            return web.json_response({"queue": [], "total": 0, "loop": "off"})
+        queue = player.queue
         return web.json_response({
             "queue":  [t.to_dict() for t in queue],
             "total":  len(queue),

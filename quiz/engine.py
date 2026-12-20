@@ -152,10 +152,11 @@ class QuizSession:
 
     def register_text_guess(self, user: discord.User, guess: str) -> bool:
         """Register a chat text guess."""
-        if not self.round_active or not self.current_track:
+        if not self.round_active or not self.current_track or user.id in self.answered_users:
             return False
 
         if is_answer_correct(guess, self.current_track.title):
+            self.answered_users.add(user.id)
             self.user_names[user.id] = user.display_name
             points = 15
             if self.round_winner_id is None:

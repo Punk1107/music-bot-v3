@@ -176,7 +176,7 @@ async def forward_to_dev_channel(
     if classify_exception(error) == ExceptionKind.EXPECTED:
         return
 
-    global _recent_errors, _suppressed_counts
+    global _recent_errors
     import config as cfg
     channel_ids: list[int] = getattr(cfg, "DEV_LOG_CHANNEL_IDS", [])
     if not channel_ids:

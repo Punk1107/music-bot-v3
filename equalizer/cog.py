@@ -289,6 +289,7 @@ class EqualizerCog(commands.Cog, name="Equalizer"):
         player = self.bot.get_player(guild_id)
         if key == "studio_flat":
             player.dsp.eq10_bands = {}
+            player.dsp.eq10_q = {}
             player.dsp.eq10_preset = None
         else:
             player.dsp.eq10_bands = dict(EQ10_PRESETS[key])

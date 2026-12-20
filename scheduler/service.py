@@ -150,15 +150,18 @@ class MusicSchedulerService:
 
         # 1. Ensure voice connection
         vc = guild.voice_client
+        player = self.bot.get_player(task.guild_id)
         if not vc or not vc.is_connected():
             try:
                 vc = await vc_channel.connect(timeout=15.0)
+                player.intentional_disconnect = False
             except Exception as e:
                 logger.error("Scheduler voice connect error in guild %d: %s", task.guild_id, e)
                 return
         elif vc.channel and vc.channel.id != vc_channel.id:
             try:
                 await vc.move_to(vc_channel)
+                player.intentional_disconnect = False
             except Exception as e:
                 logger.error("Scheduler move voice error in guild %d: %s", task.guild_id, e)
 

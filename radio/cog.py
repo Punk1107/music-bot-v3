@@ -191,6 +191,9 @@ class RadioCog(commands.Cog, name="Radio"):
         await interaction.followup.send(embed=embed)
 
         if vc.is_playing() or vc.is_paused():
+            from models.enums import LoopMode
+            player.loop_mode = LoopMode.OFF
+            player._bypass_track_loop_once = True
             player.cancel_prefetch()
             vc.stop()
         elif hasattr(music_cog, "_play_next"):
@@ -324,6 +327,15 @@ class RadioCog(commands.Cog, name="Radio"):
 
         if action == "start":
             bc.start(station_name=station_name or f"{interaction.guild.name} Live DJ", loop=asyncio.get_running_loop())
+            # Hot-reload active playback so PsychoacousticPCMTransformer attaches and feeds PCM to broadcaster
+            guild = interaction.guild
+            vc = guild.voice_client if guild else None
+            if vc and (vc.is_playing() or vc.is_paused()):
+                from dsp.pcm_engine import PsychoacousticPCMTransformer
+                if not isinstance(getattr(vc, "source", None), PsychoacousticPCMTransformer):
+                    seek_svc = getattr(self.bot, "seek", None)
+                    if seek_svc and hasattr(seek_svc, "hot_reload"):
+                        self.bot.track_task(seek_svc.hot_reload(interaction.guild_id))
             await interaction.followup.send(
                 embed=success_embed(
                     "📡 Live Radio DJ Broadcast Started",

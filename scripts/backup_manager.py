@@ -103,7 +103,6 @@ def create_backup(
             f"--host={h}",
             f"--port={p}",
             f"--user={u}",
-            f"--password={pwd}",
             "--single-transaction",
             "--quick",
             "--routines",
@@ -112,9 +111,12 @@ def create_backup(
             "--default-character-set=utf8mb4",
             db,
         ]
+        env = dict(os.environ)
+        if pwd:
+            env["MYSQL_PWD"] = pwd
 
         logger.info("Executing mysqldump -> %s", out_file.name)
-        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
         stdout, stderr = proc.communicate()
 
         if proc.returncode != 0:
@@ -232,6 +234,79 @@ def restore_backup(
         raise ValueError(f"Unsupported backup file format: {path.suffix}")
 
 
+def _split_sql_statements(sql_text: str) -> list[str]:
+    """Quote-, comment-, and DELIMITER-aware SQL statement splitter."""
+    statements: list[str] = []
+    delimiter = ";"
+    buf: list[str] = []
+    in_single = False
+    in_double = False
+    in_backtick = False
+    in_block_comment = False
+
+    for line in sql_text.splitlines():
+        stripped = line.strip()
+        if not in_single and not in_double and not in_backtick and not in_block_comment:
+            if stripped.upper().startswith("DELIMITER "):
+                new_delim = stripped[10:].strip()
+                if new_delim:
+                    delimiter = new_delim
+                continue
+            if not stripped or stripped.startswith("--") or stripped.startswith("#"):
+                continue
+
+        i = 0
+        n = len(line)
+        while i < n:
+            ch = line[i]
+            nxt = line[i + 1] if i + 1 < n else ""
+            if in_block_comment:
+                if ch == "*" and nxt == "/":
+                    in_block_comment = False
+                    i += 2
+                    continue
+                i += 1
+                continue
+            if not in_single and not in_double and not in_backtick:
+                if ch == "/" and nxt == "*":
+                    # Keep MySQL conditional comments /*! ... */
+                    if i + 2 < n and line[i + 2] == "!":
+                        buf.append(ch)
+                        i += 1
+                        continue
+                    in_block_comment = True
+                    i += 2
+                    continue
+                if ch == "-" and nxt == "-" and (i + 2 >= n or line[i + 2].isspace()):
+                    break
+                if line.startswith(delimiter, i):
+                    stmt = "".join(buf).strip()
+                    if stmt:
+                        statements.append(stmt)
+                    buf = []
+                    i += len(delimiter)
+                    continue
+            if ch == "\\" and (in_single or in_double) and i + 1 < n:
+                buf.append(ch)
+                buf.append(nxt)
+                i += 2
+                continue
+            if ch == "'" and not in_double and not in_backtick:
+                in_single = not in_single
+            elif ch == '"' and not in_single and not in_backtick:
+                in_double = not in_double
+            elif ch == "`" and not in_single and not in_double:
+                in_backtick = not in_backtick
+            buf.append(ch)
+            i += 1
+        buf.append("\n")
+
+    tail = "".join(buf).strip()
+    if tail:
+        statements.append(tail)
+    return statements
+
+
 def _restore_sql_backup(
     path: Path,
     h: str,
@@ -248,10 +323,12 @@ def _restore_sql_backup(
             f"--host={h}",
             f"--port={p}",
             f"--user={u}",
-            f"--password={pwd}",
             f"--default-character-set=utf8mb4",
             db,
         ]
+        env = dict(os.environ)
+        if pwd:
+            env["MYSQL_PWD"] = pwd
 
         if path.name.endswith(".gz"):
             with gzip.open(path, "rb") as gz_f:
@@ -260,7 +337,7 @@ def _restore_sql_backup(
             with open(path, "rb") as f:
                 sql_content = f.read()
 
-        proc = subprocess.run(cmd, input=sql_content, capture_output=True)
+        proc = subprocess.run(cmd, input=sql_content, capture_output=True, env=env)
         if proc.returncode != 0:
             raise RuntimeError(f"mysql restore failed: {proc.stderr.decode('utf-8', errors='replace')}")
 
@@ -286,8 +363,7 @@ def _restore_sql_backup(
     )
     try:
         with conn.cursor() as cur:
-            for statement in sql_text.split(";"):
-                stmt = statement.strip()
+            for stmt in _split_sql_statements(sql_text):
                 if stmt:
                     cur.execute(stmt)
         return {"status": "success", "format": "sql_pymysql", "file": str(path)}
@@ -326,10 +402,10 @@ def _restore_json_backup(
     restored_counts: dict[str, int] = {}
     try:
         with conn.cursor() as cur:
-            # Disable foreign key checks during batch wipe & reload
+            # Disable foreign key checks during batch wipe & reload (DELETE preserves rollback)
             cur.execute("SET FOREIGN_KEY_CHECKS = 0")
             for tbl in reversed(TABLES_IN_ORDER):
-                cur.execute(f"TRUNCATE TABLE `{tbl}`")
+                cur.execute(f"DELETE FROM `{tbl}`")
 
             for tbl in TABLES_IN_ORDER:
                 rows = data.get(tbl, [])

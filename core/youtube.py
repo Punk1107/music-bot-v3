@@ -523,7 +523,8 @@ class YouTubeExtractor:
 
     def is_youtube_url(self, url: str) -> bool:
         try:
-            return urlparse(url).netloc.lower().lstrip("www.") in _YOUTUBE_DOMAINS
+            host = (urlparse(url).hostname or "").lower().removeprefix("www.")
+            return host in _YOUTUBE_DOMAINS
         except Exception:
             return False
 
@@ -565,18 +566,19 @@ class YouTubeExtractor:
             if time.monotonic() < track.stream_url_expires - 60:
                 logger.debug("Pre-fetch cache hit for '%s'", url[:60])
                 return track.stream_url_cache
-            # Nearing expiry — clear the cache and fall through to re-fetch
+            # Nearing expiry — clear the cache and stale headers, then re-fetch
             track.stream_url_cache   = None
             track.stream_url_expires = None
-
+            track.http_headers       = None
 
         url  = self._clean_url(url)
         loop = asyncio.get_running_loop()
         try:
-            result = await asyncio.wait_for(
-                loop.run_in_executor(None, self._run_ytdl, _STREAM_OPTS, url),
-                timeout=config.YTDL_STREAM_TIMEOUT,
-            )
+            async with self._get_sem():
+                result = await asyncio.wait_for(
+                    loop.run_in_executor(None, self._run_ytdl, _STREAM_OPTS, url),
+                    timeout=config.YTDL_STREAM_TIMEOUT,
+                )
         except asyncio.TimeoutError:
             logger.error("get_stream_url timed out for '%s'", url[:60])
             raise
@@ -605,10 +607,11 @@ class YouTubeExtractor:
         try:
             url  = self._clean_url(track.url)
             loop = asyncio.get_running_loop()
-            result = await asyncio.wait_for(
-                loop.run_in_executor(None, self._run_ytdl, _STREAM_OPTS, url),
-                timeout=config.YTDL_STREAM_TIMEOUT + 5,
-            )
+            async with self._get_sem():
+                result = await asyncio.wait_for(
+                    loop.run_in_executor(None, self._run_ytdl, _STREAM_OPTS, url),
+                    timeout=config.YTDL_STREAM_TIMEOUT + 5,
+                )
             if not result:
                 return
             entry = (result.get("entries") or [result])[0]

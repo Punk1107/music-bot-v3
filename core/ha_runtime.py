@@ -99,6 +99,9 @@ class SharedMemoryAudioCache:
             shm, _, _ = entry
             try:
                 shm.close()
+            except Exception:
+                pass
+            try:
                 shm.unlink()
             except Exception:
                 pass
@@ -271,6 +274,8 @@ class DoubleBufferHandover:
 
     def stage_source(self, guild_id: int, track_url: str, source: discord.AudioSource) -> int:
         """Synchronously pre-fill up to `prefill_frames` into a ZeroGCRingBuffer."""
+        # Clean up any previously staged FFmpeg source for this guild to prevent process leaks
+        self.clear_guild(guild_id)
         t0 = time.perf_counter()
         ring = ZeroGCRingBuffer(capacity_frames=max(128, self.prefill_frames))
         filled = 0

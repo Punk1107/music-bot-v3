@@ -104,10 +104,10 @@
         });
       }
 
-      // Guild selection
+      // Guild selection (keep Discord 64-bit snowflakes as strings to avoid JS Number precision loss)
       if (this.guildSelect) {
         this.guildSelect.addEventListener('change', (e) => {
-          this.selectGuild(parseInt(e.target.value, 10));
+          this.selectGuild(String(e.target.value));
         });
       }
 
@@ -274,8 +274,20 @@
       }
     }
 
+    _escapeHtml(str) {
+      return String(str ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+
     _handleWSMessage(msg) {
       if (msg.type === 'init') {
+        if (msg.selected_guild && msg.selected_guild.guild_id) {
+          this.currentGuildId = String(msg.selected_guild.guild_id);
+        }
         if (msg.guilds) this._renderGuildSelect(msg.guilds);
         if (msg.selected_guild) this.applyGuildState(msg.selected_guild);
       } else if (msg.type === 'guild_state') {
@@ -306,11 +318,13 @@
     _renderGuildSelect(guilds) {
       if (!this.guildSelect) return;
       this.guildSelect.innerHTML = guilds
-        .map((g) => `<option value="${g.id}">${g.name} (${g.queue_size} tracks)</option>`)
+        .map((g) => `<option value="${this._escapeHtml(g.id)}">${this._escapeHtml(g.name)} (${Number(g.queue_size) || 0} tracks)</option>`)
         .join('');
 
       if (!this.currentGuildId && guilds.length > 0) {
-        this.selectGuild(parseInt(guilds[0].id, 10));
+        this.selectGuild(String(guilds[0].id));
+      } else if (this.currentGuildId) {
+        this.guildSelect.value = String(this.currentGuildId);
       }
     }
 
@@ -461,14 +475,14 @@
         .map(
           (t) => `
         <div class="search-result-item">
-          <img class="search-result-thumb" src="${t.thumbnail || ''}" onerror="this.style.display='none'" />
+          <img class="search-result-thumb" src="${this._escapeHtml(t.thumbnail || '')}" onerror="this.style.display='none'" />
           <div class="search-result-info">
-            <div class="search-result-title" title="${t.title}">${t.title}</div>
-            <div class="search-result-sub">${t.uploader || 'Unknown'} • ${this._fmtDuration(t.duration)}</div>
+            <div class="search-result-title" title="${this._escapeHtml(t.title)}">${this._escapeHtml(t.title)}</div>
+            <div class="search-result-sub">${this._escapeHtml(t.uploader || 'Unknown')} • ${this._fmtDuration(t.duration)}</div>
           </div>
           <div class="search-result-btns">
-            <button class="btn-mini-add" data-url="${t.url}" data-action="queue">➕ Queue</button>
-            <button class="btn-mini-next" data-url="${t.url}" data-action="next">⏭️ Next</button>
+            <button class="btn-mini-add" data-url="${this._escapeHtml(t.url)}" data-action="queue">➕ Queue</button>
+            <button class="btn-mini-next" data-url="${this._escapeHtml(t.url)}" data-action="next">⏭️ Next</button>
           </div>
         </div>`
         )
@@ -536,8 +550,8 @@
       this.lyricsBox.innerHTML = data.lines
         .map(
           (line, idx) => `
-        <div class="lyric-line" data-start="${line.start}" data-index="${idx}">
-          <span class="lyric-time">${line.timestamp || ''}</span>${line.text}
+        <div class="lyric-line" data-start="${Number(line.start) || 0}" data-index="${idx}">
+          <span class="lyric-time">${this._escapeHtml(line.timestamp || '')}</span>${this._escapeHtml(line.text)}
         </div>`
         )
         .join('');
@@ -669,10 +683,10 @@
         <li class="queue-item" draggable="true" data-index="${idx}">
           <span class="item-drag-handle">☰</span>
           <span class="item-index">${idx + 1}</span>
-          <img class="item-thumb" src="${t.thumbnail || ''}" onerror="this.style.display='none'" />
+          <img class="item-thumb" src="${this._escapeHtml(t.thumbnail || '')}" onerror="this.style.display='none'" />
           <div class="item-info">
-            <div class="item-title" title="${t.title}">${t.title}</div>
-            <div class="item-sub">${t.uploader || 'Unknown'} • Added by ${t.requested_by || 'User'}</div>
+            <div class="item-title" title="${this._escapeHtml(t.title)}">${this._escapeHtml(t.title)}</div>
+            <div class="item-sub">${this._escapeHtml(t.uploader || 'Unknown')} • Added by ${this._escapeHtml(t.requested_by || 'User')}</div>
           </div>
           <span class="item-dur">${this._fmtDuration(t.duration)}</span>
           <button class="item-del" data-index="${idx}" title="Remove track">✕</button>

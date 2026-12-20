@@ -89,28 +89,68 @@ class LongFormResumeView(discord.ui.View):
         self.title = title
         self.position_sec = max(0, int(position_sec))
 
+    async def _seek_or_enqueue(self, interaction: discord.Interaction, target_pos: int) -> bool:
+        """Seek if this exact track is currently playing, otherwise connect & enqueue with resume offset."""
+        player = self.bot.get_player(self.guild_id) if hasattr(self.bot, "get_player") else None
+        now = getattr(player, "now_playing", None)
+        if now is not None and getattr(now, "url", None) == self.track_url:
+            seek_svc = getattr(self.bot, "seek", None)
+            if seek_svc and hasattr(seek_svc, "seek_to"):
+                return bool(await seek_svc.seek_to(self.guild_id, target_pos))
+            return False
+
+        music_cog = self.bot.cogs.get("Music") if hasattr(self.bot, "cogs") else None
+        if not music_cog or not hasattr(music_cog, "_ensure_voice"):
+            return False
+        vc = await music_cog._ensure_voice(interaction)
+        if not vc or player is None:
+            return False
+        from models.track import Track
+        tr = Track(
+            title=self.title,
+            url=self.track_url,
+            requested_by_id=interaction.user.id,
+            requested_by_name=interaction.user.display_name,
+        )
+        tr._resume_offset = target_pos
+        await player.enqueue_next(tr)
+        if vc.is_playing() or vc.is_paused():
+            player._bypass_track_loop_once = True
+            vc.stop()
+        else:
+            self.bot.track_task(music_cog._play_next(self.guild_id))
+        return True
+
     @discord.ui.button(label="Resume", style=discord.ButtonStyle.success, emoji="▶")
     async def resume_btn(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
         await interaction.response.defer(ephemeral=True)
-        seek_svc = getattr(self.bot, "seek", None)
-        if seek_svc and hasattr(seek_svc, "seek_to"):
-            await seek_svc.seek_to(self.guild_id, self.position_sec)
-        await interaction.followup.send(
-            f"▶ Resumed **{truncate(self.title, 60)}** at `{format_duration(self.position_sec)}`.",
-            ephemeral=True,
-        )
-        self.stop()
+        ok = await self._seek_or_enqueue(interaction, self.position_sec)
+        if ok:
+            await interaction.followup.send(
+                f"▶ Resumed **{truncate(self.title, 60)}** at `{format_duration(self.position_sec)}`.",
+                ephemeral=True,
+            )
+            self.stop()
+        else:
+            await interaction.followup.send(
+                f"❌ Could not resume **{truncate(self.title, 60)}** — please join a voice channel first.",
+                ephemeral=True,
+            )
 
     @discord.ui.button(label="Restart", style=discord.ButtonStyle.secondary, emoji="⏮")
     async def restart_btn(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
         await interaction.response.defer(ephemeral=True)
-        if hasattr(self.bot, "db") and hasattr(self.bot.db, "clear_longform_checkpoint"):
-            await self.bot.db.clear_longform_checkpoint(self.guild_id, self.user_id, self.track_url)
-        seek_svc = getattr(self.bot, "seek", None)
-        if seek_svc and hasattr(seek_svc, "seek_to"):
-            await seek_svc.seek_to(self.guild_id, 0)
-        await interaction.followup.send(
-            f"⏮ Restarted **{truncate(self.title, 60)}** from `0:00`.",
-            ephemeral=True,
-        )
-        self.stop()
+        ok = await self._seek_or_enqueue(interaction, 0)
+        if ok:
+            if hasattr(self.bot, "db") and hasattr(self.bot.db, "clear_longform_checkpoint"):
+                await self.bot.db.clear_longform_checkpoint(self.guild_id, self.user_id, self.track_url)
+            await interaction.followup.send(
+                f"⏮ Restarted **{truncate(self.title, 60)}** from `0:00`.",
+                ephemeral=True,
+            )
+            self.stop()
+        else:
+            await interaction.followup.send(
+                f"❌ Could not restart **{truncate(self.title, 60)}** — please join a voice channel first.",
+                ephemeral=True,
+            )

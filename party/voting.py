@@ -94,9 +94,9 @@ def solve_schulze_beatpath(
     d = [[0] * m for _ in range(m)]
     for ballot in ballots:
         rank_pos: dict[int, int] = {}
-        for pos, cand in enumerate(ballot):
+        for cand in ballot:
             if 0 <= cand < m and cand not in rank_pos:
-                rank_pos[cand] = pos
+                rank_pos[cand] = len(rank_pos)
         default_rank = len(rank_pos) + 1
         for i in range(m):
             ri = rank_pos.get(i, default_rank)

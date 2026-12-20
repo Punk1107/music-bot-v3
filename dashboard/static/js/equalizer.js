@@ -29,7 +29,7 @@
       this.valMid = document.getElementById('eq-mid-val');
       this.valTreble = document.getElementById('eq-treble-val');
 
-      this.presetBtns = document.querySelectorAll('.btn-preset');
+      this.presetBtns = document.querySelectorAll('.eq-presets-row .btn-preset[data-preset]');
       this.effectsGrid = document.getElementById('effects-board-grid');
 
       this.presetInput = document.getElementById('custom-preset-input');
@@ -193,9 +193,11 @@
 
     _renderPresetsDropdown(presets) {
       if (!this.presetSelect) return;
+      const esc = (s) => String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
       const cur = this.presetSelect.value;
       this.presetSelect.innerHTML = presets
-        .map((p) => `<option value="${p}">${p.charAt(0).toUpperCase() + p.slice(1)}</option>`)
+        .filter((p) => !String(p).startsWith('__'))
+        .map((p) => `<option value="${esc(p)}">${esc(p.charAt(0).toUpperCase() + p.slice(1))}</option>`)
         .join('');
       if (cur) this.presetSelect.value = cur;
     }

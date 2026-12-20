@@ -63,6 +63,9 @@ class LocalFlowHub:
         self._flow_index: Dict[str, int] = {}
 
     def save_workflow(self, bp: WorkflowBlueprint) -> WorkflowBlueprint:
+        existing_owner = self._flow_index.get(bp.flow_id)
+        if existing_owner is not None and existing_owner != bp.guild_id:
+            raise ValueError(f"flow_id '{bp.flow_id}' is already owned by another guild")
         gmap = self._workflows.setdefault(bp.guild_id, {})
         if bp.flow_id in gmap:
             prev = gmap[bp.flow_id]

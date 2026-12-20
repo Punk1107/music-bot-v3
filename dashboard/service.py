@@ -162,7 +162,7 @@ class DashboardService:
                     cfg_obj = cached[0] if isinstance(cached, tuple) else cached
                     if hasattr(cfg_obj, "guild_presets") and cfg_obj.guild_presets:
                         for k in cfg_obj.guild_presets:
-                            if k not in presets_list:
+                            if not str(k).startswith("__") and k not in presets_list:
                                 presets_list.append(k)
 
         # Gen 6.0 Domain 2: Live intelligence telemetry (Camelot key, mood, DR, live chord)
@@ -734,7 +734,9 @@ class DashboardService:
         cfg = await self.bot.db.get_server_config(guild_id)
         merged = dict(_BUILTIN_PRESETS)
         if cfg and cfg.guild_presets:
-            merged.update(cfg.guild_presets)
+            for k, v in cfg.guild_presets.items():
+                if not str(k).startswith("__"):
+                    merged[k] = v
         return {"success": True, "presets": merged}
 
     async def save_guild_preset(
@@ -745,6 +747,8 @@ class DashboardService:
         name_clean = name.strip().lower()
         if not name_clean:
             return {"success": False, "error": "Preset name cannot be empty"}
+        if name_clean.startswith("__"):
+            return {"success": False, "error": "Preset name cannot start with '__'"}
         if len(name_clean) > 30:
             return {"success": False, "error": "Preset name must be <= 30 characters"}
         if name_clean in _BUILTIN_PRESETS:
@@ -780,10 +784,14 @@ class DashboardService:
         from models.enums import AudioQuality
 
         name_clean = name.strip().lower()
+        if name_clean.startswith("__"):
+            return {"success": False, "error": f"Preset '{name_clean}' not found"}
         cfg = await self.bot.db.get_server_config(guild_id)
         all_presets = dict(_BUILTIN_PRESETS)
         if cfg and cfg.guild_presets:
-            all_presets.update(cfg.guild_presets)
+            for k, v in cfg.guild_presets.items():
+                if not str(k).startswith("__"):
+                    all_presets[k] = v
 
         preset = all_presets.get(name_clean)
         if not preset:
@@ -833,6 +841,8 @@ class DashboardService:
         from cogs.presets_cog import _BUILTIN_PRESETS
 
         name_clean = name.strip().lower()
+        if name_clean.startswith("__"):
+            return {"success": False, "error": "Cannot delete internal system key"}
         if name_clean in _BUILTIN_PRESETS:
             return {"success": False, "error": "Cannot delete built-in preset"}
 
@@ -1003,7 +1013,11 @@ class DashboardService:
 
         cfg = await self.bot.db.get_server_config(guild_id)
         if cfg:
-            cfg.embed_theme = EmbedTheme(layout)
+            # Map extended UI layouts (e.g. 'glass') cleanly to supported EmbedTheme enum values
+            try:
+                cfg.embed_theme = EmbedTheme(layout)
+            except ValueError:
+                cfg.embed_theme = EmbedTheme.CLASSIC
             if not isinstance(cfg.guild_presets, dict):
                 cfg.guild_presets = {}
             cfg.guild_presets["__embed_theme__"] = cleaned

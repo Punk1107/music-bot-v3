@@ -63,7 +63,9 @@ def _pick_subtitle_url(
     Prefers manual subtitles; falls back to auto-captions.
     Both dicts have the structure: {lang_code: [{"url": str, "ext": str}, ...]}
     """
-    def _best_url_from_lang(lang_entries: list[dict]) -> Optional[str]:
+    def _best_url_from_lang(lang_entries: Optional[list[dict]]) -> Optional[str]:
+        if not lang_entries:
+            return None
         # Prefer VTT, then any ext
         for fmt in lang_entries:
             if fmt.get("ext") == "vtt":
@@ -74,6 +76,9 @@ def _pick_subtitle_url(
             if url:
                 return url
         return None
+
+    subs_dict = subs_dict or {}
+    auto_dict = auto_dict or {}
 
     # Try manual subtitles first with priority languages
     for lang in _LANG_PRIORITY:
@@ -137,8 +142,8 @@ def _extract_subtitle_metadata(video_url: str) -> dict:
             if not info:
                 return {}
             return {
-                "subtitles":         info.get("subtitles", {}),
-                "automatic_captions": info.get("automatic_captions", {}),
+                "subtitles":          info.get("subtitles") or {},
+                "automatic_captions": info.get("automatic_captions") or {},
             }
     except Exception as exc:
         logger.warning("yt-dlp subtitle metadata extraction failed: %s", exc)
@@ -196,8 +201,8 @@ class LyricsService:
         if not meta:
             return None
 
-        subs_dict  = meta.get("subtitles", {})
-        auto_dict  = meta.get("automatic_captions", {})
+        subs_dict  = meta.get("subtitles") or {}
+        auto_dict  = meta.get("automatic_captions") or {}
 
         if not subs_dict and not auto_dict:
             logger.info("No subtitles available for %s", video_url[:80])
@@ -215,8 +220,8 @@ class LyricsService:
         if not raw:
             return None
 
-        # Step 4: parse based on format
-        raw_lower = raw.lstrip().lower()
+        # Step 4: parse based on format (strip UTF-8 BOM before checking header)
+        raw_lower = raw.lstrip("\ufeff \t\r\n").lower()
         if raw_lower.startswith("webvtt"):
             lines = parse_vtt(raw)
         else:

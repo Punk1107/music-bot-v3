@@ -194,11 +194,12 @@ class WorkflowProfiler:
         rects: List[str] = []
         x_cursor = 8.0
         usable_w = float(width - 16)
+        import html as _html
         for idx, tr in enumerate(traces):
             bw = max(24.0, (max(0.01, tr.duration_ms) / total_ms) * usable_w)
             fill = "#f85149" if tr.status == "error" else ("#f0a500" if tr.duration_ms > 50 else "#3fb950")
             y = 14 + idx * row_h
-            label = f"{tr.node_id} ({tr.node_type}) {tr.duration_ms:.2f}ms"
+            label = _html.escape(f"{tr.node_id} ({tr.node_type}) {tr.duration_ms:.2f}ms", quote=True)
             rects.append(
                 f'<rect x="{x_cursor:.1f}" y="{y}" width="{min(bw, usable_w):.1f}" height="20" rx="4" fill="{fill}" opacity="0.88"/>'
                 f'<text x="{x_cursor + 5:.1f}" y="{y + 14}" fill="#ffffff" font-family="monospace" font-size="11">{label}</text>'
@@ -231,9 +232,13 @@ class PriorityFlowQueue:
             self.dropped_count += 1
             if self.drop_policy == "drop_newest":
                 return False
-            # drop oldest lowest-priority item
-            self._items.sort(key=lambda x: (x[0], x[1]))
-            self._items.pop()
+            # Pick victim with worst (highest) priority rank, and among those, OLDEST (smallest) timestamp
+            victim_idx = max(range(len(self._items)), key=lambda i: (self._items[i][0], -self._items[i][1]))
+            victim_rank = self._items[victim_idx][0]
+            if rank > victim_rank:
+                # Incoming job has strictly lower priority than everything queued — shed incoming job
+                return False
+            self._items.pop(victim_idx)
         self._items.append((rank, time.monotonic(), job))
         return True
 

@@ -65,20 +65,36 @@ def parse_id3v2_tags(source: Union[bytes, str, Path]) -> AudioTagMetadata:
     """
     Feature 6.5: Pure-Python struct parser for ID3v2.3 / ID3v2.4 headers,
     text frames (TIT2, TPE1, TALB, TRCK, TDRC/TYER), and APIC embedded artwork.
+    Streams only the ID3 header/tag section from disk (never reads the full audio payload).
     """
+    meta = AudioTagMetadata(format_name="mp3")
     if isinstance(source, (str, Path)):
-        data = Path(source).read_bytes()
+        p = Path(source)
+        if not p.exists():
+            return meta
+        with open(p, "rb") as f:
+            hdr = f.read(10)
+            if len(hdr) < 10 or hdr[:3] != b"ID3":
+                return meta
+            tag_size = _decode_synchsafe(hdr[6:10])
+            # Cap header read at 16 MiB to prevent OOM on malformed files
+            data = hdr + f.read(min(tag_size, 16 * 1024 * 1024))
     else:
         data = source
 
-    meta = AudioTagMetadata(format_name="mp3")
     if len(data) < 10 or data[:3] != b"ID3":
         return meta
 
     ver_major = data[3]
+    flags = data[5]
     tag_size = _decode_synchsafe(data[6:10])
     pos = 10
     end = min(len(data), 10 + tag_size)
+
+    # Skip optional ID3v2 extended header (flag bit 6 = 0x40)
+    if (flags & 0x40) and pos + 4 <= end:
+        ext_size = _decode_synchsafe(data[pos : pos + 4]) if ver_major >= 4 else struct.unpack(">I", data[pos : pos + 4])[0]
+        pos += ext_size if ver_major >= 4 else (4 + ext_size)
 
     frame_map = {
         "TIT2": "title",
@@ -111,14 +127,27 @@ def parse_id3v2_tags(source: Union[bytes, str, Path]) -> AudioTagMetadata:
             meta.raw_tags[frame_id] = text_val
             setattr(meta, frame_map[frame_id], text_val)
         elif frame_id == "APIC" and len(payload) > 4:
-            # APIC: [encoding:1][mime\0][pic_type:1][desc\0][image_data]
+            # APIC: [encoding:1][mime\0][pic_type:1][desc(0x00 or 0x0000)][image_data]
+            enc = payload[0]
             mime_end = payload.find(b"\x00", 1)
             if mime_end != -1:
                 meta.artwork_mime = payload[1:mime_end].decode("latin-1", errors="ignore")
                 desc_start = mime_end + 2
-                desc_end = payload.find(b"\x00", desc_start)
-                if desc_end != -1 and desc_end + 1 < len(payload):
-                    meta.artwork_bytes = payload[desc_end + 1 :]
+                if enc in (1, 2):
+                    # UTF-16 null terminator is 2-byte aligned b"\x00\x00"
+                    idx = desc_start
+                    desc_end = -1
+                    while idx + 1 < len(payload):
+                        if payload[idx] == 0 and payload[idx + 1] == 0:
+                            desc_end = idx
+                            break
+                        idx += 2
+                    if desc_end != -1 and desc_end + 2 < len(payload):
+                        meta.artwork_bytes = payload[desc_end + 2 :]
+                else:
+                    desc_end = payload.find(b"\x00", desc_start)
+                    if desc_end != -1 and desc_end + 1 < len(payload):
+                        meta.artwork_bytes = payload[desc_end + 1 :]
 
     return meta
 
@@ -129,13 +158,39 @@ def parse_flac_tags(source: Union[bytes, str, Path]) -> AudioTagMetadata:
       - Block 0 (STREAMINFO): sample_rate, channels, total_samples -> duration
       - Block 4 (VORBIS_COMMENT): TITLE, ARTIST, ALBUM, TRACKNUMBER, DATE
       - Block 6 (PICTURE): embedded album art MIME + bytes
+    Streams only metadata blocks from disk (never reads full lossless audio frames).
     """
+    meta = AudioTagMetadata(format_name="flac")
     if isinstance(source, (str, Path)):
-        data = Path(source).read_bytes()
+        p = Path(source)
+        if not p.exists():
+            return meta
+        chunks = bytearray()
+        with open(p, "rb") as f:
+            magic = f.read(4)
+            if magic != b"fLaC":
+                return meta
+            chunks.extend(magic)
+            max_meta = 16 * 1024 * 1024
+            while len(chunks) < max_meta:
+                bh = f.read(4)
+                if len(bh) < 4:
+                    break
+                is_last = bool(bh[0] & 0x80)
+                blen = (bh[1] << 16) | (bh[2] << 8) | bh[3]
+                if blen > max_meta:
+                    break
+                bdata = f.read(blen)
+                if len(bdata) < blen:
+                    break
+                chunks.extend(bh)
+                chunks.extend(bdata)
+                if is_last:
+                    break
+        data = bytes(chunks)
     else:
         data = source
 
-    meta = AudioTagMetadata(format_name="flac")
     if len(data) < 8 or data[:4] != b"fLaC":
         return meta
 
@@ -224,7 +279,8 @@ def parse_audio_tags(path: Union[str, Path]) -> AudioTagMetadata:
     p = Path(path)
     if not p.exists():
         return AudioTagMetadata(title=p.stem)
-    head = p.read_bytes()[:4]
+    with open(p, "rb") as f:
+        head = f.read(4)
     if head == b"fLaC":
         meta = parse_flac_tags(p)
     elif head[:3] == b"ID3":
@@ -277,9 +333,18 @@ def parse_cue_sheet(
 
         m_file = _CUE_FILE_RE.match(line)
         if m_file:
-            current_file = m_file.group(1)
+            raw_file = m_file.group(1)
             if base_dir is not None:
-                current_file = str(Path(base_dir) / current_file)
+                # Prevent path traversal / absolute-path escape out of base_dir
+                safe_name = Path(raw_file.replace("\\", "/")).name
+                base_resolved = Path(base_dir).resolve()
+                candidate = (base_resolved / safe_name).resolve()
+                if candidate.is_relative_to(base_resolved) and safe_name:
+                    current_file = str(candidate)
+                else:
+                    current_file = ""
+            else:
+                current_file = raw_file
             continue
 
         m_trk = _CUE_TRACK_RE.match(line)

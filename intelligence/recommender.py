@@ -443,7 +443,7 @@ class OnlineSGDSkipPredictor:
         y = 1.0 if skipped else 0.0
         p_hat = self.predict_skip_prob(features)
         err = p_hat - y
-        for i in range(len(self.weights)):
+        for i in range(min(len(self.weights), len(features))):
             grad = err * features[i] + self.l2_reg * self.weights[i]
             self.weights[i] -= self.eta * grad
         self.bias -= self.eta * err
