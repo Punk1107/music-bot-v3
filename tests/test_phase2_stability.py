@@ -4417,3 +4417,120 @@ class TestPhase5ServerAutomationAndGovernance:
 
         assert CronEvaluator.matches("10/5 * * * 7", _dt.datetime(2026, 12, 20, 9, 15, tzinfo=_dt.timezone.utc)) is True
 
+    @pytest.mark.asyncio
+    async def test_round5_full_codebase_bugfix_regressions(self, tmp_path):
+        """Regression suite for Round 5 full-codebase bug fixes (Groups 1–5)."""
+        import datetime as _dt
+        import io
+        import json
+        import math
+        import zipfile
+        from core.math_optimization import mdp_value_iteration
+        from core.math_signal import HoltWintersForecaster, pca_jacobi
+        from core.math_structures import AhoCorasickEngine
+        from core.spotify import SpotifyExtractor
+        from dashboard.audio_visuals import BroadcastMeter
+        from dashboard.service import DashboardService
+        from dashboard.websocket import _safe_float
+        from dsp import DSPState
+        from dsp.pcm_engine import PsychoacousticPCMTransformer
+        from dsp.voice_ducker import VoiceDucker
+        from governance.policies import AhoCorasickBlacklist
+        from intelligence.queue_ai import optimize_dj_flow
+        from localflow.models import FlowNode
+        from localflow.triggers import CronEvaluator
+        from party.audio_fx import GuildBroadcaster, synthesize_sfx_pcm
+        from storage.archival import RecordingSession, export_mbotpkg, import_mbotpkg
+
+        # ── Group 1: Spotify /intl-xx/, playback_speed Inf, Holt-Winters, Aho-Corasick, MDP, PCA ──
+        sp = SpotifyExtractor()
+        from core.spotify import _TRACK_RE, _ALBUM_RE, _PLAYLIST_RE
+        assert _TRACK_RE.search("https://open.spotify.com/intl-th/track/4cOdK2wGLETKBW3PvgPWqT") is not None
+        assert _ALBUM_RE.search("https://open.spotify.com/intl-ja/album/1A2B3C4D5E") is not None
+        assert _PLAYLIST_RE.search("https://open.spotify.com/intl-en/playlist/9Z8Y7X") is not None
+        assert sp.is_spotify_url("https://open.spotify.com/intl-th/track/4cOdK2wGLETKBW3PvgPWqT")
+
+        p = GuildPlayer(888)
+        p.now_playing = Track(title="InfSpeed", url="https://youtu.be/inf", duration=200)
+        p.play_start_time = _dt.datetime.now(_dt.timezone.utc) - _dt.timedelta(seconds=30)
+        p.playback_speed = float("inf")
+        assert math.isfinite(p.playback_speed) and isinstance(p.elapsed_seconds, int)
+
+        hw = HoltWintersForecaster(season_len=4)
+        hw.fit([10, 20, 30, 40, 10, 20])  # len=6 -> phase 6%4=2 -> next is index 2 (high)
+        fc = hw.forecast(2)
+        assert fc[1] > fc[0]
+
+        ac = AhoCorasickEngine(["he", "she"])
+        ac.add_pattern("hers")
+        matches = ac.scan("she")
+        assert matches.count((2, "he")) == 1
+
+        assert mdp_value_iteration(["s0"], [], {}) == ({}, {})
+        assert pca_jacobi([[], []]) == ([[], []], [])
+
+        # ── Group 3: GuildBroadcaster lock, DSP DRY makeup snapshot, DJ Flow bound, VoiceDucker gen, SFX cache ──
+        bc = GuildBroadcaster(1)
+        bc.start("Test", loop=asyncio.get_running_loop())
+        q = bc.subscribe()
+        bc.push_pcm(b"\x00" * 3840)
+        bc.stop()
+        assert bc.listener_count == 0 and q is not None
+
+        dsp = DSPState(compare_dry_mode=True, compare_makeup_db=2.0, last_wet_rms_db=-14.0)
+        dummy_src = MagicMock(spec=discord.AudioSource)
+        dummy_src.is_opus.return_value = False
+        pcm_xform = PsychoacousticPCMTransformer(dummy_src, dsp)
+        assert pcm_xform._applied_dry_makeup_db == 2.0
+
+        big_tracks = [Track(title=f"T{i}", url=f"https://youtu.be/{i}", duration=180) for i in range(90)]
+        ordered, _, _ = optimize_dj_flow(big_tracks)
+        assert len(ordered) == 90
+
+        ducker = VoiceDucker(MagicMock())
+        ducker.set_user_speaking(10, 42, False)
+        assert ducker._speaking_gen[(10, 42)] == 1
+        ducker.clear_guild(10)
+        assert ducker._speaking_gen[(10, 42)] == 2
+
+        assert synthesize_sfx_pcm("ding") is synthesize_sfx_pcm(" DING ")
+
+        # ── Group 4: _safe_float NaN, DashboardService type safety, BroadcastMeter windows ──
+        assert _safe_float("nan", 100.0) == 100.0
+        assert _safe_float("inf", 100.0) == 100.0
+        mock_bot = MagicMock()
+        mock_bot._players = {}
+        mock_bot.get_guild.return_value = None
+        svc = DashboardService(mock_bot)
+        st = svc.get_guild_state(999999)
+        assert st.get("error") == "guild_not_found" and 999999 not in mock_bot._players
+        vol_res = await svc.set_volume(1, float("nan"))
+        assert vol_res["success"] is False
+
+        bm = BroadcastMeter()
+        assert bm._momentary_blocks.maxlen == 20 and bm._short_term_blocks.maxlen == 150
+
+        # ── Group 5: Recording cap, .mbotpkg v2 Encrypt-then-MAC, ReDoS guard, Retry clamp, Cron dow ──
+        rec = RecordingSession(guild_id=1, max_bytes_per_ssrc=100)
+        rec.ingest_packet(1, b"x" * 150)
+        assert len(rec.ssrc_buffers[1]) == 100
+
+        pkg = export_mbotpkg({"k": "secret_val"}, passphrase="strong-password")
+        with zipfile.ZipFile(io.BytesIO(pkg), "r") as zf:
+            mf = json.loads(zf.read("manifest.json").decode("utf-8"))
+        assert mf["version"] == 2 and "hmac_sha256" in mf and "payload_sha256" not in mf
+        ok_good, data_good, _ = import_mbotpkg(pkg, passphrase="strong-password")
+        assert ok_good is True and data_good == {"k": "secret_val"}
+        ok_bad, _, _ = import_mbotpkg(pkg, passphrase="wrong-password")
+        assert ok_bad is False
+
+        bl = AhoCorasickBlacklist()
+        assert bl.add_pattern("(a+)+$", is_regex=True) is False
+
+        fn = FlowNode.from_dict({"id": "n1", "type": "IF", "max_retries": 99999, "retry_base_ms": 999999})
+        assert fn.max_retries == 5 and fn.retry_base_ms == 2000.0
+
+        # 2026-12-20 is Sunday (dow=0); 2-7/2 = Tue(2), Thu(4), Sat(6) -> Sunday must NOT match!
+        assert CronEvaluator.matches("0 12 * * 2-7/2", _dt.datetime(2026, 12, 20, 12, 0, tzinfo=_dt.timezone.utc)) is False
+
+

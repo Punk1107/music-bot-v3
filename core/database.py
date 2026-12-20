@@ -1744,6 +1744,7 @@ class DatabaseManager:
         if self.is_mysql_active:
             async def _op(conn: aiomysql.Connection, cur: aiomysql.DictCursor) -> list[dict[str, str]]:
                 items: list[dict[str, str]] = []
+                local_seen: set[str] = set()
 
                 # 1. Favorites
                 await cur.execute(
@@ -1756,8 +1757,8 @@ class DatabaseManager:
                 )
                 for r in await cur.fetchall():
                     val = r["name"]
-                    if val not in seen_values:
-                        seen_values.add(val)
+                    if val not in local_seen:
+                        local_seen.add(val)
                         items.append({"name": f"❤️ Favorite: {val}", "value": val})
 
                 # 2. Playlists
@@ -1771,8 +1772,8 @@ class DatabaseManager:
                 )
                 for r in await cur.fetchall():
                     val = r["name"]
-                    if val not in seen_values and len(items) < limit:
-                        seen_values.add(val)
+                    if val not in local_seen and len(items) < limit:
+                        local_seen.add(val)
                         items.append({"name": f"📁 Playlist: {val}", "value": val})
 
                 # 3. Search History
@@ -1790,8 +1791,8 @@ class DatabaseManager:
                     )
                     for r in await cur.fetchall():
                         val = r["query"]
-                        if val not in seen_values and len(items) < limit:
-                            seen_values.add(val)
+                        if val not in local_seen and len(items) < limit:
+                            local_seen.add(val)
                             items.append({"name": f"🔍 {val}", "value": val})
 
                 return items
@@ -3357,7 +3358,7 @@ class DatabaseManager:
                 "active_dates":   [],
             }
 
-        today = date.today()
+        today = datetime.now(timezone.utc).date()
         current = 0
         check = today
         active_set = set(active_dates)

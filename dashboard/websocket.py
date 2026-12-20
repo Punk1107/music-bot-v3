@@ -30,8 +30,12 @@ def _safe_int(val: Any, default: int) -> int:
 
 
 def _safe_float(val: Any, default: float) -> float:
+    import math
     try:
-        return float(val) if val is not None else default
+        if val is None:
+            return default
+        f = float(val)
+        return f if math.isfinite(f) else default
     except (ValueError, TypeError):
         return default
 
@@ -111,6 +115,9 @@ class DashboardWebSocketManager:
                 if msg.type == web.WSMsgType.TEXT:
                     try:
                         data = json.loads(msg.data)
+                        if not isinstance(data, dict):
+                            await ws.send_json({"type": "error", "message": "JSON payload must be an object"})
+                            continue
                         await self._handle_client_message(ws, data)
                     except json.JSONDecodeError:
                         await ws.send_json({"type": "error", "message": "Invalid JSON"})

@@ -168,6 +168,7 @@ class MusicBot(commands.Bot):
         self.webserver:      WebServer           = WebServer(self)
         self.dashboard                           = self.webserver.dashboard_service  # Feature 4
         self.ffmpeg_pool:    FFmpegWarmPool      = FFmpegWarmPool()  # Tier-S+ F13
+        self._queues_restored: bool              = False
         self.intelligence:   IntelligenceHub     = IntelligenceHub(self)  # Gen 6.0 Domain 2
         self.party:          PartyHub            = PartyHub(self)         # Gen 6.0 Domain 3
         self.governance:     GovernanceHub       = GovernanceHub(self)    # Gen 6.0 Domain 4
@@ -550,8 +551,9 @@ class MusicBot(commands.Bot):
             )
         )
 
-        # Auto-resume: restore queues saved from previous session
-        if config.AUTO_RESUME:
+        # Auto-resume: restore queues saved from previous session (once per process)
+        if config.AUTO_RESUME and not self._queues_restored:
+            self._queues_restored = True
             await self._restore_queues()
 
     async def _restore_queues(self) -> None:
@@ -686,7 +688,9 @@ class MusicBot(commands.Bot):
                     if player.now_playing is not None:
                         curr = player.now_playing
                         curr._resume_offset = max(0, player.elapsed_seconds)
-                        player._queue.appendleft(curr)
+                        player._history_track = None
+                        player._bypass_track_loop_once = True
+                        await player.enqueue_next(curr)
                         player.now_playing = None
                     music_cog = _get_music_cog(self)
                     if music_cog:
@@ -1501,14 +1505,19 @@ class MusicBot(commands.Bot):
             query = str(task_row["query"])
             user_id = int(task_row["user_id"])
             had_error = False
+            should_deactivate_once = False
 
             try:
                 guild = self.get_guild(guild_id)
-                if not guild or not music_cog:
+                if not guild:
+                    should_deactivate_once = True
+                    continue
+                if not music_cog:
                     continue
                 voice_ch = guild.get_channel(vc_id)
                 text_ch = guild.get_channel(tc_id)
                 if not isinstance(voice_ch, (discord.VoiceChannel, discord.StageChannel)):
+                    should_deactivate_once = True
                     continue
 
                 vc = _get_voice_client(guild)
@@ -1562,6 +1571,7 @@ class MusicBot(commands.Bot):
                     track = None
 
                 if track:
+                    should_deactivate_once = True
                     track.requested_by_id = user_id
                     track.requested_by_name = "Scheduled Task ⏰"
                     await player.enqueue(track)
@@ -1576,7 +1586,12 @@ class MusicBot(commands.Bot):
             finally:
                 try:
                     dow = str(task_row.get("days_of_week") or "").lower()
-                    if not had_error and dow == "once" and hasattr(self.db, "deactivate_scheduled_task"):
+                    if (
+                        should_deactivate_once
+                        and not had_error
+                        and dow == "once"
+                        and hasattr(self.db, "deactivate_scheduled_task")
+                    ):
                         await self.db.deactivate_scheduled_task(task_id)
                     await self.db.release_scheduled_task_lock(task_id)
                 except Exception:

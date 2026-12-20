@@ -97,20 +97,25 @@ class SCSearchSelect(discord.ui.Select):
             )
             return
 
+        import inspect
         player = self.bot.get_player(self.guild_id)
-        if player.per_user_limit > 0 and player.user_track_count(interaction.user.id) >= player.per_user_limit:
+        if inspect.iscoroutinefunction(getattr(music_cog, "check_enqueue_guards", None)):
+            if not await music_cog.check_enqueue_guards(interaction, [track], locale=locale):
+                return
+        elif (
+            isinstance(getattr(player, "per_user_limit", 0), int)
+            and player.per_user_limit > 0
+            and player.user_track_count(interaction.user.id) >= player.per_user_limit
+        ):
             await interaction.followup.send(
                 embed=error_embed("Queue Limit", t("queue.user_limit_exceeded", locale, limit=player.per_user_limit)),
                 ephemeral=True,
             )
             return
 
-        guild = self.bot.get_guild(self.guild_id)
-        vc: Any = guild.voice_client if guild else None
+        vc: Any = await music_cog._ensure_voice(interaction)
         if not vc:
-            vc = await music_cog._ensure_voice(interaction)
-            if not vc:
-                return
+            return
 
         pos = await player.enqueue(track)
         if player.queue_mode == "fair":
@@ -310,9 +315,17 @@ class SourcesCog(commands.Cog, name="Sources"):
         if not vc:
             return True
 
+        import inspect
         player = self.bot.get_player(guild_id)
 
-        if len(tracks) == 1 and player.per_user_limit > 0 and player.user_track_count(interaction.user.id) >= player.per_user_limit:
+        if inspect.iscoroutinefunction(getattr(music_cog, "check_enqueue_guards", None)):
+            if not await music_cog.check_enqueue_guards(interaction, tracks, locale=locale):
+                return True
+        elif (
+            isinstance(getattr(player, "per_user_limit", 0), int)
+            and player.per_user_limit > 0
+            and player.user_track_count(interaction.user.id) >= player.per_user_limit
+        ):
             await interaction.followup.send(
                 embed=error_embed("Queue Limit", t("queue.user_limit_exceeded", locale, limit=player.per_user_limit)),
                 ephemeral=True,

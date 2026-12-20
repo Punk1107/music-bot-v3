@@ -72,6 +72,9 @@ class AhoCorasickBlacklist:
         if not cleaned:
             return False
         if is_regex:
+            # ReDoS guard: reject overly long patterns or nested quantifiers like (a+)+
+            if len(cleaned) > 200 or re.search(r"\([^)]*[+*?][^)]*\)[+*?{]", cleaned):
+                return False
             try:
                 comp = re.compile(cleaned, re.IGNORECASE)
             except re.error:
@@ -147,8 +150,9 @@ class AhoCorasickBlacklist:
                 if node.outputs:
                     return node.outputs[0]
 
+        capped_text = text[:4096]
         for raw, comp in self._regexes:
-            if comp.search(text):
+            if comp.search(capped_text):
                 return f"re:{raw}"
         return None
 

@@ -437,9 +437,11 @@ class LocalFlowEngine:
                     "meta": {"flow_id": bp.flow_id, "run_id": run_id, "guild_id": bp.guild_id},
                 }
 
-                # 8.16 Decorrelated-Jitter Retry Loop
+                # 8.16 Decorrelated-Jitter Retry Loop (clamped to prevent quota starvation)
                 attempt = 0
-                prev_sleep_ms = node.retry_base_ms
+                effective_max_retries = max(0, min(5, int(node.max_retries)))
+                effective_base_ms = max(10.0, min(2000.0, float(node.retry_base_ms)))
+                prev_sleep_ms = effective_base_ms
                 exc_caught: Optional[Exception] = None
                 out_data, out_pin = None, "out"
 
@@ -472,9 +474,9 @@ class LocalFlowEngine:
                     except Exception as exc:
                         exc_caught = exc
                         attempt += 1
-                        if attempt > node.max_retries:
+                        if attempt > effective_max_retries:
                             break
-                        sleep_ms = min(2000.0, random.uniform(node.retry_base_ms, prev_sleep_ms * 3.0))
+                        sleep_ms = min(2000.0, random.uniform(effective_base_ms, prev_sleep_ms * 3.0))
                         prev_sleep_ms = sleep_ms
                         await asyncio.sleep(sleep_ms / 1000.0)
 

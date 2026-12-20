@@ -114,7 +114,7 @@ class RadioCog(commands.Cog, name="Radio"):
             name = matched_station["name"]
             genre = matched_genre
 
-        # Validate URL
+        # Validate URL (SSRF + scheme + blacklist protection)
         if not url or not (url.startswith("http://") or url.startswith("https://")):
             await interaction.followup.send(
                 embed=error_embed("Invalid URL", t("radio.invalid_url", locale)),
@@ -122,9 +122,43 @@ class RadioCog(commands.Cog, name="Radio"):
             )
             return
 
+        http_session = getattr(self.bot, "http_session", None)
+        if custom_url:
+            from core.validator import validate_url
+            is_safe, reason = await validate_url(url, http_session)
+            if not is_safe:
+                await interaction.followup.send(
+                    embed=error_embed("Blocked URL", reason or t("radio.invalid_url", locale)),
+                    ephemeral=True,
+                )
+                return
+
+        # Enforce panic-freeze, queue-lock, and DJ permissions before wiping queue / stopping playback
+        player = self.bot.get_player(interaction.guild_id)
+        if getattr(player, "panic_frozen", False):
+            await interaction.followup.send(
+                embed=error_embed("🚨 Emergency Safe-Mode Active", "Queue mutations are frozen by `/djset panic`."),
+                ephemeral=True,
+            )
+            return
+        if isinstance(interaction.user, discord.Member) and not interaction.user.guild_permissions.administrator:
+            cfg = await self.bot.db.get_server_config(interaction.guild_id)
+            if getattr(cfg, "queue_locked", False):
+                await interaction.followup.send(
+                    embed=error_embed("Queue Locked", t("error.queue_locked", locale)),
+                    ephemeral=True,
+                )
+                return
+            if getattr(cfg, "dj_role_id", None):
+                if not any(r.id == cfg.dj_role_id for r in interaction.user.roles):
+                    await interaction.followup.send(
+                        embed=error_embed("DJ Required", t("error.dj_required", locale)),
+                        ephemeral=True,
+                    )
+                    return
+
         # Quick reachability pre-check on real aiohttp sessions so dead 404/410
         # streams fail cleanly once instead of spamming watchdog reconnect embeds.
-        http_session = getattr(self.bot, "http_session", None)
         if http_session is not None:
             try:
                 import aiohttp as _aiohttp
@@ -324,6 +358,18 @@ class RadioCog(commands.Cog, name="Radio"):
             host = "localhost"
         port = getattr(_cfg, "WEB_PORT", 8080)
         stream_url = f"http://{host}:{port}/stream/{interaction.guild_id}"
+
+        if action in ("start", "stop") and isinstance(interaction.user, discord.Member):
+            if not interaction.user.guild_permissions.administrator:
+                cfg = await self.bot.db.get_server_config(interaction.guild_id)
+                dj_id = getattr(cfg, "dj_role_id", None)
+                if not dj_id or not any(r.id == dj_id for r in interaction.user.roles):
+                    locale = await get_locale(interaction.guild_id, self.bot.db)
+                    await interaction.followup.send(
+                        embed=error_embed("DJ Required", t("error.dj_required", locale)),
+                        ephemeral=True,
+                    )
+                    return
 
         if action == "start":
             bc.start(station_name=station_name or f"{interaction.guild.name} Live DJ", loop=asyncio.get_running_loop())

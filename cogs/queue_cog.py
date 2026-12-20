@@ -178,7 +178,9 @@ class QueueCog(commands.Cog, name="Queue"):
                     items = list(player._queue)
                     if len(items) >= 2:
                         if norm_sort == "djflow":
-                            ordered, before_c, after_c = optimize_dj_flow(items, anchor_track=player.now_playing)
+                            ordered, before_c, after_c = await asyncio.to_thread(
+                                optimize_dj_flow, items, anchor_track=player.now_playing
+                            )
                             player._queue = deque(ordered)
                             player._queue_dirty = True
                             actions.append(

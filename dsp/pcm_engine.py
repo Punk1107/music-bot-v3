@@ -78,6 +78,12 @@ class PsychoacousticPCMTransformer(discord.AudioSource):
         # Live RMS smoothing (1.19)
         self._rolling_rms: float = 0.0
         self._frame_counter: int = 0
+        # Snapshot fixed DRY makeup gain applied when FFmpeg was spawned (prevents closed-loop runaway)
+        self._applied_dry_makeup_db: float = (
+            float(dsp_state.compare_makeup_db)
+            if (dsp_state.compare_dry_mode and abs(float(dsp_state.compare_makeup_db)) >= 0.1)
+            else 0.0
+        )
         # Gen 6.0 Domain 5: Live Broadcast LUFS / Lissajous (5.10) & CQT (5.7)
         from dashboard.audio_visuals import BroadcastMeter, ConstantQAnalyzer
         self._broadcast_meter = BroadcastMeter(max_lissajous_points=48)
@@ -163,9 +169,8 @@ class PsychoacousticPCMTransformer(discord.AudioSource):
                 norm_rms = self._rolling_rms / vol_scale
                 rms_db = round(20.0 * math.log10(max(1e-6, norm_rms)), 2)
                 if dsp.compare_dry_mode:
-                    # Subtract the makeup gain FFmpeg already applied in DRY mode to prevent closed-loop oscillation
-                    applied_makeup = float(dsp.compare_makeup_db) if abs(float(dsp.compare_makeup_db)) >= 0.1 else 0.0
-                    dsp.last_dry_rms_db = round(rms_db - applied_makeup, 2)
+                    # Subtract the fixed makeup gain FFmpeg was started with in DRY mode
+                    dsp.last_dry_rms_db = round(rms_db - self._applied_dry_makeup_db, 2)
                 else:
                     dsp.last_wet_rms_db = rms_db
                 if dsp.last_dry_rms_db is not None and dsp.last_wet_rms_db is not None:

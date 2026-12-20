@@ -28,9 +28,9 @@ logger = logging.getLogger(__name__)
 _SPOTIFY_API = "https://api.spotify.com/v1"
 _TOKEN_URL   = "https://accounts.spotify.com/api/token"
 
-_TRACK_RE    = re.compile(r"spotify\.com/track/([A-Za-z0-9]+)")
-_ALBUM_RE    = re.compile(r"spotify\.com/album/([A-Za-z0-9]+)")
-_PLAYLIST_RE = re.compile(r"spotify\.com/playlist/([A-Za-z0-9]+)")
+_TRACK_RE    = re.compile(r"spotify\.com/(?:intl-[a-z]{2}(?:-[a-z]{2})?/)?track/([A-Za-z0-9]+)")
+_ALBUM_RE    = re.compile(r"spotify\.com/(?:intl-[a-z]{2}(?:-[a-z]{2})?/)?album/([A-Za-z0-9]+)")
+_PLAYLIST_RE = re.compile(r"spotify\.com/(?:intl-[a-z]{2}(?:-[a-z]{2})?/)?playlist/([A-Za-z0-9]+)")
 
 
 class SpotifyExtractor:

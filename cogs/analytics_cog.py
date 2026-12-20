@@ -618,20 +618,40 @@ class AnalyticsCog(commands.Cog, name="Analytics"):
         from models.track import Track
         added = 0
         lines: list[str] = []
+        to_enqueue: list[Track] = []
         for idx, (url, score, meta) in enumerate(picks, 1):
             title = str(meta.get("title") or url)
             lines.append(f"`{idx}.` [{title[:55]}]({url}) *(score `{score:.2f}`)*")
             if enqueue and url.startswith(("http://", "https://")):
-                tr = Track(
-                    title=title,
-                    url=url,
-                    duration=int(meta.get("duration") or 0),
-                    uploader=str(meta.get("uploader") or "Unknown"),
-                    requested_by_id=interaction.user.id,
-                    requested_by_name="Local AI",
+                to_enqueue.append(
+                    Track(
+                        title=title,
+                        url=url,
+                        duration=int(meta.get("duration") or 0),
+                        uploader=str(meta.get("uploader") or "Unknown"),
+                        requested_by_id=interaction.user.id,
+                        requested_by_name="Local AI",
+                    )
                 )
+
+        if enqueue and to_enqueue:
+            import inspect
+            music_cog = self.bot.cogs.get("Music")
+            if music_cog and inspect.iscoroutinefunction(getattr(music_cog, "check_enqueue_guards", None)):
+                if not await music_cog.check_enqueue_guards(interaction, to_enqueue):
+                    return
+            vc = None
+            if music_cog and inspect.iscoroutinefunction(getattr(music_cog, "_ensure_voice", None)):
+                vc = await music_cog._ensure_voice(interaction)
+                if not vc:
+                    return
+            for tr in to_enqueue:
                 await player.enqueue(tr)
                 added += 1
+            if vc and getattr(vc, "channel", None) and hasattr(self.bot, "db") and hasattr(self.bot.db, "save_queue"):
+                self.bot.track_task(self.bot.db.save_queue(interaction.guild_id, vc.channel.id, player.queue))
+            if vc and not vc.is_playing() and not vc.is_paused() and music_cog:
+                self.bot.track_task(music_cog._play_next(interaction.guild_id))
 
         footer_extra = f" • Enqueued {added} track(s)" if enqueue else ""
         embed = discord.Embed(
@@ -648,6 +668,11 @@ class AnalyticsCog(commands.Cog, name="Analytics"):
     )
     async def analytics_dedupe(self, interaction: discord.Interaction) -> None:
         await interaction.response.defer(ephemeral=True)
+        if isinstance(interaction.user, discord.Member) and not interaction.user.guild_permissions.administrator:
+            cfg = await self.bot.db.get_server_config(interaction.guild_id)
+            if getattr(cfg, "dj_role_id", None) and not any(r.id == cfg.dj_role_id for r in interaction.user.roles):
+                await interaction.followup.send("❌ DJ role required to deduplicate the queue.", ephemeral=True)
+                return
         from collections import deque
         from intelligence.queue_ai import deduplicate_queue
 
@@ -655,10 +680,15 @@ class AnalyticsCog(commands.Cog, name="Analytics"):
         async with player.queue_lock:
             kept, removed = deduplicate_queue(list(player._queue), now_playing=player.now_playing)
             if removed:
+                player.undo_push("dedupe")
                 player._queue = deque(kept)
                 player._queue_dirty = True
 
         if removed:
+            vc = interaction.guild.voice_client if interaction.guild else None
+            ch_id = vc.channel.id if (vc and vc.channel) else (player.last_channel_id or 0)
+            if ch_id and hasattr(self.bot, "db") and hasattr(self.bot.db, "save_queue"):
+                self.bot.track_task(self.bot.db.save_queue(interaction.guild_id, ch_id, player.queue))
             removed_list = "\n".join(f"• {t.short_title}" for t in removed[:8])
             desc = f"Removed **{len(removed)}** duplicate track(s):\n{removed_list}"
         else:
@@ -723,12 +753,26 @@ class AnalyticsCog(commands.Cog, name="Analytics"):
 
         added = 0
         if enqueue:
+            import inspect
+            music_cog = self.bot.cogs.get("Music")
+            if music_cog and inspect.iscoroutinefunction(getattr(music_cog, "check_enqueue_guards", None)):
+                if not await music_cog.check_enqueue_guards(interaction, tracks):
+                    return
+            vc = None
+            if music_cog and inspect.iscoroutinefunction(getattr(music_cog, "_ensure_voice", None)):
+                vc = await music_cog._ensure_voice(interaction)
+                if not vc:
+                    return
             player = self.bot.get_player(interaction.guild_id)
             for tr in tracks:
                 tr.requested_by_id = interaction.user.id
                 tr.requested_by_name = "Time Capsule"
                 await player.enqueue(tr)
                 added += 1
+            if vc and getattr(vc, "channel", None) and hasattr(self.bot, "db") and hasattr(self.bot.db, "save_queue"):
+                self.bot.track_task(self.bot.db.save_queue(interaction.guild_id, vc.channel.id, player.queue))
+            if vc and not vc.is_playing() and not vc.is_paused() and music_cog:
+                self.bot.track_task(music_cog._play_next(interaction.guild_id))
 
         lines = [f"`{i}.` [{tr.short_title}]({tr.url}) `{tr.duration_str}`" for i, tr in enumerate(tracks, 1)]
         embed = discord.Embed(

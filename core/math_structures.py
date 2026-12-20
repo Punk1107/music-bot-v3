@@ -643,6 +643,7 @@ class AhoCorasickEngine:
     def __init__(self, patterns: Sequence[str] = ()) -> None:
         self._goto: List[Dict[str, int]] = [{}]
         self._fail: List[int] = [0]
+        self._direct_out: List[List[str]] = [[]]
         self._out: List[List[str]] = [[]]
         self._built = False
         for p in patterns:
@@ -662,12 +663,15 @@ class AhoCorasickEngine:
                 self._goto[state][ch] = nxt
                 self._goto.append({})
                 self._fail.append(0)
+                self._direct_out.append([])
                 self._out.append([])
             state = nxt
-        self._out[state].append(p)
+        if p not in self._direct_out[state]:
+            self._direct_out[state].append(p)
         self._built = False
 
     def build(self) -> None:
+        self._out = [list(d) for d in self._direct_out]
         q: deque[int] = deque()
         for ch, nxt in self._goto[0].items():
             self._fail[nxt] = 0

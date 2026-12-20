@@ -447,6 +447,7 @@ class AdminCog(commands.Cog, name="Admin"):
             return
         gov = getattr(self.bot, "governance", None)
         if gov is None:
+            await interaction.followup.send(embed=error_embed("Unavailable", "GovernanceHub not initialized."), ephemeral=True)
             return
         audit = gov.get_guild(interaction.guild_id).audit
         valid, bad_seq = audit.verify_chain()
@@ -487,6 +488,7 @@ class AdminCog(commands.Cog, name="Admin"):
             return
         gov = getattr(self.bot, "governance", None)
         if gov is None:
+            await interaction.followup.send(embed=error_embed("Unavailable", "GovernanceHub not initialized."), ephemeral=True)
             return
         bl = gov.get_guild(interaction.guild_id).blacklist
         if action == "add" and pattern:
@@ -530,17 +532,19 @@ class AdminCog(commands.Cog, name="Admin"):
             return
         gov = getattr(self.bot, "governance", None)
         if gov is None:
+            await interaction.followup.send(embed=error_embed("Unavailable", "GovernanceHub not initialized."), ephemeral=True)
             return
         player = self.bot.get_player(interaction.guild_id)
         panic = gov.get_guild(interaction.guild_id).panic
 
         if action == "trigger":
             snap = panic.trigger(player, interaction.user.id, reason=reason)
+            player.cancel_prefetch()
+            player._play_seq += 1
+            player.now_playing = None
             vc = interaction.guild.voice_client if interaction.guild else None
             if vc and (vc.is_playing() or vc.is_paused()):
                 vc.stop()
-            player._play_seq += 1
-            player.now_playing = None
             await gov.record_audit(
                 interaction.guild_id, interaction.user.id, "panic_trigger", snap.backup_id,
                 {"reason": reason, "saved_tracks": len(snap.queue) + (1 if snap.now_playing else 0)},
@@ -581,6 +585,7 @@ class AdminCog(commands.Cog, name="Admin"):
             return
         gov = getattr(self.bot, "governance", None)
         if gov is None:
+            await interaction.followup.send(embed=error_embed("Unavailable", "GovernanceHub not initialized."), ephemeral=True)
             return
         mz = gov.get_guild(interaction.guild_id).multizone
         if action == "add" and channel:
@@ -611,6 +616,7 @@ class AdminCog(commands.Cog, name="Admin"):
             return
         gov = getattr(self.bot, "governance", None)
         if gov is None:
+            await interaction.followup.send(embed=error_embed("Unavailable", "GovernanceHub not initialized."), ephemeral=True)
             return
         fm = gov.get_guild(interaction.guild_id).follow_me
         fm.enabled = (not fm.enabled) if enabled is None else enabled
@@ -630,6 +636,7 @@ class AdminCog(commands.Cog, name="Admin"):
             return
         gov = getattr(self.bot, "governance", None)
         if gov is None:
+            await interaction.followup.send(embed=error_embed("Unavailable", "GovernanceHub not initialized."), ephemeral=True)
             return
         q = gov.get_guild(interaction.guild_id).quota
         if limit_mb is not None:
@@ -663,6 +670,7 @@ class AdminCog(commands.Cog, name="Admin"):
             return
         gov = getattr(self.bot, "governance", None)
         if gov is None:
+            await interaction.followup.send(embed=error_embed("Unavailable", "GovernanceHub not initialized."), ephemeral=True)
             return
         st = gov.get_guild(interaction.guild_id).stage
         st.enabled = (not st.enabled) if enabled is None else enabled
@@ -708,7 +716,8 @@ class AdminCog(commands.Cog, name="Admin"):
                 ephemeral=True,
             )
         elif action == "stop":
-            res = hub.recorder.stop_and_export(interaction.guild_id)
+            import asyncio
+            res = await asyncio.to_thread(hub.recorder.stop_and_export, interaction.guild_id)
             if not res.get("success"):
                 await interaction.followup.send(embed=error_embed("Not Recording", res.get("error", "No active session")), ephemeral=True)
                 return
@@ -888,8 +897,8 @@ class AdminCog(commands.Cog, name="Admin"):
         reason: str = "Rolling maintenance",
     ) -> None:
         await interaction.response.defer(ephemeral=True)
-        if not _is_admin(interaction.user):
-            await interaction.followup.send(embed=error_embed("Permission Denied", "Administrator permission required."), ephemeral=True)
+        if not await self.bot.is_owner(interaction.user):
+            await interaction.followup.send(embed=error_embed("Permission Denied", "Bot owner permission required."), ephemeral=True)
             return
         from core.cluster import HARuntimeHub
         ha = getattr(self.bot, "ha", None)
@@ -928,8 +937,8 @@ class AdminCog(commands.Cog, name="Admin"):
     @app_commands.describe(extension="Cog module name (e.g. cogs.info, cogs.effects)")
     async def djset_hotreload(self, interaction: discord.Interaction, extension: str) -> None:
         await interaction.response.defer(ephemeral=True)
-        if not _is_admin(interaction.user):
-            await interaction.followup.send(embed=error_embed("Permission Denied", "Administrator permission required."), ephemeral=True)
+        if not await self.bot.is_owner(interaction.user):
+            await interaction.followup.send(embed=error_embed("Permission Denied", "Bot owner permission required."), ephemeral=True)
             return
         from core.cluster import HARuntimeHub
         ha = getattr(self.bot, "ha", None)

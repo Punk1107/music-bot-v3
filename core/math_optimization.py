@@ -430,6 +430,8 @@ def mdp_value_iteration(
       V*(s) = max_a [ sum_{s'} P(s'|s,a) * (R(s,a,s') + gamma * V*(s')) ]
     Returns `(optimal_values, optimal_policy)`.
     """
+    if not states or not actions:
+        return ({}, {})
     v: Dict[str, float] = {s: 0.0 for s in states}
     policy: Dict[str, str] = {s: actions[0] for s in states}
 

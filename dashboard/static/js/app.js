@@ -287,6 +287,7 @@
       if (msg.type === 'init') {
         if (msg.selected_guild && msg.selected_guild.guild_id) {
           this.currentGuildId = String(msg.selected_guild.guild_id);
+          if (this.equalizer) this.equalizer.setGuild(this.currentGuildId);
         }
         if (msg.guilds) this._renderGuildSelect(msg.guilds);
         if (msg.selected_guild) this.applyGuildState(msg.selected_guild);

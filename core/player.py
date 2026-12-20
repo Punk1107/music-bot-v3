@@ -475,7 +475,11 @@ class GuildPlayer:
 
     @playback_speed.setter
     def playback_speed(self, value: float) -> None:
-        new_speed = float(value) if isinstance(value, (int, float)) and value > 0.001 else 1.0
+        import math
+        if isinstance(value, (int, float)) and math.isfinite(value) and value > 0.001:
+            new_speed = min(10.0, float(value))
+        else:
+            new_speed = 1.0
         old_speed = getattr(self, "_playback_speed", 1.0)
         if (
             abs(new_speed - old_speed) > 0.001

@@ -59,6 +59,9 @@ class VoiceDucker:
         """Clear speaking state when bot stops or leaves a guild."""
         self._speaking_djs.pop(guild_id, None)
         self._manual_talkover_until.pop(guild_id, None)
+        for key in list(self._speaking_gen.keys()):
+            if key[0] == guild_id:
+                self._speaking_gen[key] = self._speaking_gen.get(key, 0) + 1
 
     async def _is_authorized_dj(self, member: discord.Member) -> bool:
         if member.bot:
@@ -82,6 +85,8 @@ class VoiceDucker:
             bucket.add(user_id)
         else:
             bucket.discard(user_id)
+            key = (guild_id, user_id)
+            self._speaking_gen[key] = self._speaking_gen.get(key, 0) + 1
 
     async def on_voice_state_update(
         self,

@@ -256,13 +256,18 @@ class ScopedSecretsVault:
     Automatically redacts stored secrets from logs, embeds, and execution traces.
     """
 
-    def __init__(self, master_key: str = "musicbot-localflow-master", iterations: int = 600_000) -> None:
+    def __init__(self, master_key: Optional[str] = None, iterations: int = 600_000) -> None:
+        if master_key is None:
+            master_key = os.getenv("LOCALFLOW_MASTER_KEY") or os.getenv("API_SECRET") or ""
+        if not master_key:
+            master_key = base64.b64encode(os.urandom(32)).decode("ascii")
         self._master_key = master_key.encode("utf-8")
         self._iterations = int(iterations)
         self._global_vars: Dict[str, Any] = {}
         self._guild_vars: Dict[int, Dict[str, Any]] = {}
         self._encrypted_secrets: Dict[Tuple[int, str], str] = {}
         self._plaintext_cache_for_redaction: set[str] = set()
+        self._derived_key_cache: Dict[bytes, Tuple[bytes, bytes]] = {}
 
     def set_var(self, guild_id: int, key: str, value: Any, is_global: bool = False) -> None:
         if is_global:
@@ -276,8 +281,15 @@ class ScopedSecretsVault:
         return merged
 
     def _derive_keys(self, salt: bytes) -> Tuple[bytes, bytes]:
+        cached = self._derived_key_cache.get(salt)
+        if cached is not None:
+            return cached
         dk = hashlib.pbkdf2_hmac("sha256", self._master_key, salt, self._iterations, dklen=64)
-        return dk[:32], dk[32:]
+        pair = (dk[:32], dk[32:])
+        if len(self._derived_key_cache) >= 256:
+            self._derived_key_cache.pop(next(iter(self._derived_key_cache)))
+        self._derived_key_cache[salt] = pair
+        return pair
 
     @staticmethod
     def _stream_xor(enc_key: bytes, nonce: bytes, data: bytes) -> bytes:

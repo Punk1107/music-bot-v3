@@ -473,13 +473,15 @@ class BroadcastMeter:
 
     def __init__(self, max_lissajous_points: int = 48) -> None:
         self._max_points = max_lissajous_points
-        # 100ms mean-square energy blocks
-        self._momentary_blocks: deque[float] = deque(maxlen=4)    # 400 ms
-        self._short_term_blocks: deque[float] = deque(maxlen=30)  # 3.0 s
+        # 20ms PCM frames: 20 frames = 400 ms Momentary, 150 frames = 3.0 s Short-Term (ITU-R BS.1770)
+        self._momentary_blocks: deque[float] = deque(maxlen=20)    # 400 ms
+        self._short_term_blocks: deque[float] = deque(maxlen=150)  # 3.0 s
         self._integrated_sum: float = 0.0
         self._integrated_count: int = 0
         self._prev_l: float = 0.0
         self._prev_r: float = 0.0
+        self._hp_l: float = 0.0
+        self._hp_r: float = 0.0
 
         self.momentary_lufs: float = -70.0
         self.short_term_lufs: float = -70.0
@@ -518,10 +520,12 @@ class BroadcastMeter:
         if n_pairs == 0:
             return self.snapshot()
 
-        # Lightweight 1st-order K-weighting high-pass approximation (attenuates DC/sub-38Hz)
+        # 1st-order IIR high-pass / DC-blocker (f_c ≈ 38 Hz at 48 kHz; unity passband gain)
         alpha = 0.995
         prev_l = self._prev_l
         prev_r = self._prev_r
+        hp_l = self._hp_l
+        hp_r = self._hp_r
         sum_sq = 0.0
 
         step = max(1, n_pairs // self._max_points)
@@ -531,14 +535,14 @@ class BroadcastMeter:
             raw_l = samples[idx * 2] / 32768.0
             raw_r = samples[idx * 2 + 1] / 32768.0
 
-            # High-pass K-weight approximation
-            kl = raw_l - alpha * prev_l
-            kr = raw_r - alpha * prev_r
+            # 1st-order IIR high-pass: y[n] = alpha * (y[n-1] + x[n] - x[n-1])
+            hp_l = alpha * (hp_l + raw_l - prev_l)
+            hp_r = alpha * (hp_r + raw_r - prev_r)
             prev_l = raw_l
             prev_r = raw_r
 
             # BS.1770 stereo sum: G_L = 1.0, G_R = 1.0
-            sum_sq += (kl * kl) + (kr * kr)
+            sum_sq += (hp_l * hp_l) + (hp_r * hp_r)
 
             if idx % step == 0 and len(pts) < self._max_points:
                 x = (raw_l - raw_r) * _INV_SQRT2
@@ -547,6 +551,8 @@ class BroadcastMeter:
 
         self._prev_l = prev_l
         self._prev_r = prev_r
+        self._hp_l = hp_l
+        self._hp_r = hp_r
 
         block_ms = sum_sq / float(n_pairs)
         self._momentary_blocks.append(block_ms)

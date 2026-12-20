@@ -265,6 +265,12 @@ class PlaylistCog(commands.Cog, name="Playlist"):
             )
             return
 
+        import inspect
+        music_cog_guard: Any = self.bot.cogs.get("Music")
+        if music_cog_guard and inspect.iscoroutinefunction(getattr(music_cog_guard, "check_enqueue_guards", None)):
+            if not await music_cog_guard.check_enqueue_guards(interaction, tracks, locale=locale):
+                return
+
         channel = member_voice.channel
         guild = interaction.guild
         vc: Any = guild.voice_client if guild else None
@@ -515,17 +521,25 @@ class PlaylistCog(commands.Cog, name="Playlist"):
         if not tracks:
             await interaction.followup.send(embed=error_embed("Not Found", f"No local media matched `{query}`."), ephemeral=True)
             return
+        import inspect
+        music_cog: Any = self.bot.cogs.get("Music")
+        if music_cog and inspect.iscoroutinefunction(getattr(music_cog, "check_enqueue_guards", None)):
+            if not await music_cog.check_enqueue_guards(interaction, tracks):
+                return
+        vc = None
+        if music_cog and inspect.iscoroutinefunction(getattr(music_cog, "_ensure_voice", None)):
+            vc = await music_cog._ensure_voice(interaction)
+            if not vc:
+                return
         player = self.bot.get_player(guild_id)
         for tr in tracks:
             tr.requested_by_id = interaction.user.id
             tr.requested_by_name = interaction.user.display_name
         await player.extend(tracks)
-        import inspect
-        music_cog: Any = self.bot.cogs.get("Music")
-        if music_cog and inspect.iscoroutinefunction(getattr(music_cog, "_ensure_voice", None)):
-            vc = await music_cog._ensure_voice(interaction)
-            if vc and not vc.is_playing() and not vc.is_paused():
-                self.bot.track_task(music_cog._play_next(guild_id))
+        if vc and getattr(vc, "channel", None) and hasattr(self.bot, "db") and hasattr(self.bot.db, "save_queue"):
+            self.bot.track_task(self.bot.db.save_queue(guild_id, vc.channel.id, player.queue))
+        if vc and not vc.is_playing() and not vc.is_paused() and music_cog:
+            self.bot.track_task(music_cog._play_next(guild_id))
         await interaction.followup.send(
             embed=success_embed("💿 Queued from Local Library", f"Added **{len(tracks)}** lossless/CUE track(s) to queue."),
             ephemeral=True,
@@ -555,17 +569,25 @@ class PlaylistCog(commands.Cog, name="Playlist"):
         if not chosen:
             await interaction.followup.send(embed=error_embed("No Fit", f"No tracks fit within `{minutes} min`."), ephemeral=True)
             return
+        import inspect
+        music_cog: Any = self.bot.cogs.get("Music")
+        if music_cog and inspect.iscoroutinefunction(getattr(music_cog, "check_enqueue_guards", None)):
+            if not await music_cog.check_enqueue_guards(interaction, chosen):
+                return
+        vc = None
+        if music_cog and inspect.iscoroutinefunction(getattr(music_cog, "_ensure_voice", None)):
+            vc = await music_cog._ensure_voice(interaction)
+            if not vc:
+                return
         player = self.bot.get_player(guild_id)
         for tr in chosen:
             tr.requested_by_id = interaction.user.id
             tr.requested_by_name = interaction.user.display_name
         await player.extend(chosen)
-        import inspect
-        music_cog: Any = self.bot.cogs.get("Music")
-        if music_cog and inspect.iscoroutinefunction(getattr(music_cog, "_ensure_voice", None)):
-            vc = await music_cog._ensure_voice(interaction)
-            if vc and not vc.is_playing() and not vc.is_paused():
-                self.bot.track_task(music_cog._play_next(guild_id))
+        if vc and getattr(vc, "channel", None) and hasattr(self.bot, "db") and hasattr(self.bot.db, "save_queue"):
+            self.bot.track_task(self.bot.db.save_queue(guild_id, vc.channel.id, player.queue))
+        if vc and not vc.is_playing() and not vc.is_paused() and music_cog:
+            self.bot.track_task(music_cog._play_next(guild_id))
         mins, secs = divmod(total_dur, 60)
         await interaction.followup.send(
             embed=success_embed(

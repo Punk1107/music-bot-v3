@@ -117,6 +117,9 @@
 
     updateState(state) {
       if (!state) return;
+      if (state.guild_id && !this.currentGuildId) {
+        this.currentGuildId = String(state.guild_id);
+      }
 
       // 1. Update Equalizer Bands
       if (state.equalizer_bands) {

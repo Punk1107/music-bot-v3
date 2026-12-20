@@ -114,6 +114,8 @@ class ChaptersCog(commands.Cog, name="Chapters"):
 
         # Gen 6.0 Feature 2.12: Instant Jump to Drop via Spectral Flux + Foote Segmentation
         if jump_drop:
+            if not await self._check_permissions(interaction, locale):
+                return
             intel = getattr(self.bot, "intelligence", None)
             prof = getattr(track, "audio_profile", None)
             if prof is None and intel is not None:
