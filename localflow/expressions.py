@@ -24,14 +24,35 @@ from typing import Any, Callable, Dict, List, NoReturn, Optional, Sequence, Tupl
 _EXPR_TEMPLATE_RE = re.compile(r"\{\{\s*(.+?)\s*\}\}")
 _DOLLAR_IDENT_RE = re.compile(r"\$(json|vars|node|env|meta)\b")
 
+def _safe_mul(a: Any, b: Any) -> Any:
+    if isinstance(a, (str, bytes, list, tuple)) and isinstance(b, int):
+        if len(a) * max(0, b) > 10_000:
+            _raise_unsafe("Sequence repetition exceeds 10,000 limit")
+    elif isinstance(b, (str, bytes, list, tuple)) and isinstance(a, int):
+        if len(b) * max(0, a) > 10_000:
+            _raise_unsafe("Sequence repetition exceeds 10,000 limit")
+    return operator.mul(a, b)
+
+
+def _safe_pow(a: Any, b: Any) -> Any:
+    if not isinstance(a, (int, float)) or not isinstance(b, (int, float)):
+        _raise_unsafe("Exponent operands must be numeric")
+    if abs(a) > 1e6 or b > 64 or b < -64:
+        _raise_unsafe("Exponent or base exceeds sandbox limits")
+    res = a ** b
+    if isinstance(res, int) and res.bit_length() > 1024:
+        _raise_unsafe("Exponent result exceeds 1024-bit sandbox limit")
+    return res
+
+
 _SAFE_BINOPS: Dict[type, Callable[[Any, Any], Any]] = {
     ast.Add: operator.add,
     ast.Sub: operator.sub,
-    ast.Mult: operator.mul,
+    ast.Mult: _safe_mul,
     ast.Div: operator.truediv,
     ast.FloorDiv: operator.floordiv,
     ast.Mod: operator.mod,
-    ast.Pow: lambda a, b: a ** min(b, 64) if isinstance(b, (int, float)) else (_raise_unsafe("Exponent too large")),
+    ast.Pow: _safe_pow,
 }
 
 _SAFE_UNARYOPS: Dict[type, Callable[[Any], Any]] = {
@@ -99,6 +120,7 @@ class SafeExpressionEvaluator:
             "__lf_json__": context.get("json", {}),
             "__lf_vars__": context.get("vars", {}),
             "__lf_node__": context.get("node", {}),
+            "__lf_env__": context.get("env", {}),
             "__lf_meta__": context.get("meta", {}),
             "true": True,
             "false": False,

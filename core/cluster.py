@@ -56,21 +56,24 @@ class ClusterLeaseManager:
                     """
                 )
                 await cur.execute(
-                    "SELECT worker_id, lease_until FROM worker_leases WHERE task_key = %s FOR UPDATE SKIP LOCKED",
-                    (task_key,),
-                )
-                row = await cur.fetchone()
-                if row is not None and row["worker_id"] != self.worker_id and row["lease_until"] > t:
-                    return False
-                await cur.execute(
                     """
-                    INSERT INTO worker_leases (task_key, worker_id, lease_until)
+                    INSERT IGNORE INTO worker_leases (task_key, worker_id, lease_until)
                     VALUES (%s, %s, %s)
-                    ON DUPLICATE KEY UPDATE worker_id = VALUES(worker_id), lease_until = VALUES(lease_until)
                     """,
                     (task_key, self.worker_id, t + self.ttl_seconds),
                 )
-                return True
+                if cur.rowcount > 0:
+                    return True
+                await cur.execute(
+                    """
+                    UPDATE worker_leases
+                    SET worker_id = %s, lease_until = %s
+                    WHERE task_key = %s
+                      AND (worker_id = %s OR lease_until <= %s)
+                    """,
+                    (self.worker_id, t + self.ttl_seconds, task_key, self.worker_id, t),
+                )
+                return bool(cur.rowcount > 0)
             try:
                 return bool(await db._run_mysql(_op))
             except Exception as exc:
@@ -89,6 +92,17 @@ class ClusterLeaseManager:
         existing = self._local_leases.get(task_key)
         if existing and existing[0] == self.worker_id:
             self._local_leases.pop(task_key, None)
+        db = getattr(self.bot, "db", None)
+        if db is not None and getattr(db, "is_mysql_active", False):
+            async def _del(conn, cur) -> None:
+                await cur.execute(
+                    "DELETE FROM worker_leases WHERE task_key = %s AND worker_id = %s",
+                    (task_key, self.worker_id),
+                )
+            try:
+                await db._run_mysql(_del)
+            except Exception as exc:
+                logger.debug("ClusterLeaseManager MySQL release fallback: %s", exc)
 
 
 # ── 7.4 Zero-Downtime Hot-Reload Engine for Cogs & Filters ───────────────────

@@ -101,7 +101,7 @@ class AutoplayCog(commands.Cog, name="Autoplay"):
                 roles = getattr(user, "roles", [])
                 if dj_role and dj_role not in roles:
                     await interaction.followup.send(
-                        embed=error_embed(t("title.permission_denied", locale), t("error.dj_only", locale, role=dj_role.name)),
+                        embed=error_embed(t("title.permission_denied", locale), t("error.dj_required", locale)),
                         ephemeral=True,
                     )
                     return

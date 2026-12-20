@@ -159,16 +159,17 @@ async def seek_to_chapter(
         vc.play(source, after=after_seek)
     except Exception as exc:
         logger.error("seek_to_chapter: FFmpeg start failed: %s", exc)
-        # Restore seq so the original track can still end naturally
-        player._play_seq = old_seq
+        # Do NOT restore old_seq after vc.stop() already ran (would let stale after_play fire)
         return False
 
-    # Step 5: Update play_start_time so elapsed/progress is correct
-    # Offset back by target_sec so that elapsed_seconds = utcnow - start_time + target_sec
+    # Step 5: Update play_start_time so elapsed/progress is correct (speed-aware)
     now = datetime.datetime.now(datetime.timezone.utc)
     player.total_paused_duration = 0.0
     player.paused_at = None
-    player.play_start_time = now - datetime.timedelta(seconds=target_sec)
+    speed = getattr(player, "playback_speed", 1.0)
+    speed = float(speed) if isinstance(speed, (int, float)) and speed > 0.001 else 1.0
+    wall_offset = float(target_sec) / speed if abs(speed - 1.0) > 0.001 else float(target_sec)
+    player.play_start_time = now - datetime.timedelta(seconds=wall_offset)
 
     # Invalidate cached embed progress step so the NP embed refreshes immediately
     player._np_last_bar_step = -1

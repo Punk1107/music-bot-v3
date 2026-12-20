@@ -71,9 +71,9 @@ class ChapterSelect(discord.ui.Select):
 
         guild = interaction.guild
         vc = guild.voice_client if guild else None
-        if vc and vc.channel != member.voice.channel:
+        if vc and vc.channel and vc.channel != member.voice.channel:
             await interaction.followup.send(
-                embed=error_embed("Wrong Channel", t("error.wrong_channel", locale, channel=vc.channel.name)),
+                embed=error_embed("Wrong Channel", t("error.wrong_channel", locale, channel=getattr(vc.channel, "name", "voice"))),
                 ephemeral=True,
             )
             return

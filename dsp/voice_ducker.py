@@ -35,8 +35,8 @@ class VoiceDucker:
         self._speaking_djs: dict[int, set[int]] = {}
         # guild_id -> monotonic expiry timestamp for manual talkover trigger
         self._manual_talkover_until: dict[int, float] = {}
-        # guild_id -> set of wrapped ws ids so we hook each VoiceWebSocket at most once
-        self._hooked_ws_ids: set[int] = set()
+        # (guild_id, user_id) -> monotonic generation counter to prevent out-of-order DB auth races
+        self._speaking_gen: dict[tuple[int, int], int] = {}
 
     def is_speaking(self, guild_id: int) -> bool:
         """Return True if an authorized DJ is currently speaking or talkover is active."""
@@ -118,11 +118,12 @@ class VoiceDucker:
         # Hook voice gateway speaking packets if supported
         self.attach_voice_client_hook(guild.id, vc)
 
-        # If DJ just unmuted from muted state, engage brief talkover pulse if no speaking packets arrive
+        # If DJ just unmuted from muted state, engage bounded talkover pulse
+        # so silence after unmute can never leave music permanently ducked.
         was_muted = before.self_mute or before.mute or before.suppress
         if was_muted and not is_muted:
             if await self._is_authorized_dj(member):
-                self.set_user_speaking(guild.id, member.id, True)
+                self.set_manual_talkover(guild.id, True, duration_seconds=6.0)
 
     def attach_voice_client_hook(self, guild_id: int, vc: Optional[discord.VoiceProtocol]) -> None:
         """
@@ -131,13 +132,12 @@ class VoiceDucker:
         Safe no-op if the underlying discord.py voice client doesn't expose `ws`.
         """
         ws = getattr(vc, "ws", None)
-        if ws is None or id(ws) in self._hooked_ws_ids:
+        if ws is None or getattr(ws, "_voice_ducker_hooked", False):
             return
         orig_received = getattr(ws, "received_message", None)
         if not callable(orig_received):
             return
 
-        self._hooked_ws_ids.add(id(ws))
         ducker = self
 
         async def _wrapped_received(msg: dict) -> None:
@@ -154,11 +154,14 @@ class VoiceDucker:
                         if guild and getattr(player, "dsp", None) and player.dsp.voice_ducking:
                             member = guild.get_member(uid)
                             if member and not member.bot:
+                                key = (guild_id, uid)
+                                gen = ducker._speaking_gen.get(key, 0) + 1
+                                ducker._speaking_gen[key] = gen
                                 if not speaking_flag:
                                     ducker.set_user_speaking(guild_id, uid, False)
                                 else:
                                     asyncio.create_task(
-                                        ducker._handle_speaking_packet(guild_id, member, True)
+                                        ducker._handle_speaking_packet(guild_id, member, True, gen)
                                     )
             except Exception:
                 pass
@@ -169,16 +172,22 @@ class VoiceDucker:
 
         try:
             ws.received_message = _wrapped_received  # type: ignore[method-assign]
+            setattr(ws, "_voice_ducker_hooked", True)
         except Exception:
-            self._hooked_ws_ids.discard(id(ws))
+            pass
 
     async def _handle_speaking_packet(
         self,
         guild_id: int,
         member: discord.Member,
         speaking: bool,
+        expected_gen: Optional[int] = None,
     ) -> None:
-        if speaking and await self._is_authorized_dj(member):
+        is_dj = await self._is_authorized_dj(member) if speaking else False
+        # Abort if a newer speaking=0 packet arrived while awaiting DB auth
+        if expected_gen is not None and self._speaking_gen.get((guild_id, member.id)) != expected_gen:
+            return
+        if speaking and is_dj:
             self.set_user_speaking(guild_id, member.id, True)
         else:
             self.set_user_speaking(guild_id, member.id, False)

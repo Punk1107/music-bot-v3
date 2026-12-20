@@ -135,7 +135,7 @@ class RabinKarpChunkStore:
                 blob_path.write_bytes(chunk)
                 seen_new.add(digest)
 
-        safe_id = _SAFE_NAME_RE.sub("_", object_id) or hashlib.sha256(data).hexdigest()[:16]
+        safe_id = _SAFE_NAME_RE.sub("_", Path(object_id).name).replace("..", "_").strip(". ") or hashlib.sha256(data).hexdigest()[:16]
         manifest = {
             "object_id": safe_id,
             "total_bytes": len(data),
@@ -159,18 +159,26 @@ class RabinKarpChunkStore:
         )
 
     def reassemble(self, object_id: str) -> Optional[bytes]:
-        """Losslessly reassemble an object from its content-addressed SHA-256 chunks."""
-        safe_id = _SAFE_NAME_RE.sub("_", object_id)
-        mpath = self.manifests_dir / f"{safe_id}.json"
-        if not mpath.exists():
+        """Losslessly reassemble an object from its content-addressed SHA-256 chunks with integrity check."""
+        safe_id = _SAFE_NAME_RE.sub("_", Path(object_id).name).replace("..", "_").strip(". ")
+        if not safe_id:
+            return None
+        mpath = (self.manifests_dir / f"{safe_id}.json").resolve()
+        if not mpath.is_relative_to(self.manifests_dir.resolve()) or not mpath.exists():
             return None
         manifest = json.loads(mpath.read_text(encoding="utf-8"))
+        blobs_root = self.blobs_dir.resolve()
         out = bytearray()
         for digest in manifest.get("chunks", []):
-            bpath = self.blobs_dir / digest
-            if not bpath.exists():
+            if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+                return None
+            bpath = (blobs_root / digest).resolve()
+            if not bpath.is_relative_to(blobs_root) or not bpath.exists():
                 return None
             out.extend(bpath.read_bytes())
+        expected_sha = manifest.get("sha256")
+        if expected_sha and hashlib.sha256(out).hexdigest() != expected_sha:
+            return None
         return bytes(out)
 
 
@@ -249,9 +257,11 @@ class LocalMediaLibrary:
 
     def resolve_tracks(self, filename_or_query: str) -> List[Track]:
         """Resolve a local library file (or .cue album) into queue-ready Track(s)."""
+        q = (filename_or_query or "").lower().strip()
+        if not q:
+            return []
         target = self.library_dir / self.sanitize_filename(filename_or_query)
         if not target.exists():
-            q = filename_or_query.lower().strip()
             for p in self.library_dir.iterdir():
                 if p.is_file() and q in p.name.lower():
                     target = p

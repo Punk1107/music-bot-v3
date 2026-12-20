@@ -95,7 +95,8 @@ class RBACMatrix:
         if not self._roles:
             return True  # Default open when guild has not configured custom RBAC
         mask = self.effective_mask(role_ids)
-        return bool(mask & int(cap))
+        req = int(cap)
+        return (mask & req) == req
 
     def dump(self) -> dict[int, tuple[int, int]]:
         return dict(self._roles)
@@ -133,6 +134,7 @@ class MerkleAuditLog:
     def __init__(self, max_memory: int = 500) -> None:
         self.max_memory = max_memory
         self._records: list[AuditRecord] = []
+        self._next_seq: int = 1
 
     @property
     def tip_hash(self) -> str:
@@ -157,7 +159,7 @@ class MerkleAuditLog:
         prev = self.tip_hash
         rec_hash = compute_merkle_hash(prev, ts, int(actor_id), payload_json)
         rec = AuditRecord(
-            seq=len(self._records) + 1,
+            seq=self._next_seq,
             timestamp=ts,
             actor_id=int(actor_id),
             action=action,
@@ -166,6 +168,7 @@ class MerkleAuditLog:
             prev_hash=prev,
             record_hash=rec_hash,
         )
+        self._next_seq += 1
         self._records.append(rec)
         if len(self._records) > self.max_memory:
             self._records = self._records[-self.max_memory :]
@@ -182,6 +185,8 @@ class MerkleAuditLog:
         """
         if not records:
             return True, None
+        if records[0].seq == 1 and records[0].prev_hash != GENESIS_HASH:
+            return False, records[0].seq
         expected_prev = records[0].prev_hash
         for rec in records:
             if rec.prev_hash != expected_prev:

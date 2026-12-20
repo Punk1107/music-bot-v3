@@ -47,7 +47,7 @@ _EFFECT_FILTERS: dict[AudioEffect, str] = {
     AudioEffect.NIGHTCORE:      "asetrate=48000*1.25,aresample=48000,atempo=1.06",
     AudioEffect.VAPORWAVE:      "asetrate=48000*0.8,aresample=48000,atempo=1.1",
     AudioEffect.TREBLE_BOOST:   "treble=g=8",
-    AudioEffect.VOCAL_BOOST:    "afftfilt=real='re * (f >= 300 && f <= 3000)'",
+    AudioEffect.VOCAL_BOOST:    "equalizer=f=1500:t=h:w=2200:g=5,highpass=f=220",
     AudioEffect.KARAOKE:        "pan=mono|c0=0.5*c0+-0.5*c1",
     AudioEffect.VIBRATO:        "vibrato=f=6.5:d=0.35",
     AudioEffect.TREMOLO:        "tremolo=f=8.8:d=0.6",
@@ -374,7 +374,7 @@ class AudioEffectsProcessor:
         if stages:
             if not has_complex:
                 filter_str = ",".join(s for s in stages if isinstance(s, str))
-                options_parts.append(f"-af {filter_str}")
+                options_parts.append(f"-af {shlex.quote(filter_str)}")
             else:
                 graph = self._compile_filter_complex(stages)
                 options_parts.append(f"-filter_complex {shlex.quote(graph)}")

@@ -143,7 +143,10 @@ class BookmarkCog(commands.Cog, name="Bookmark"):
     ) -> list[app_commands.Choice]:
         bookmarks = await self.bot.db.list_bookmarks(interaction.user.id, interaction.guild_id)
         return [
-            app_commands.Choice(name=f"{bm['name']} ({bm['count']} tracks)", value=bm["name"])
+            app_commands.Choice(
+                name=f"{bm['name'][:78]} ({bm['count']} tracks)"[:100],
+                value=str(bm["name"])[:100],
+            )
             for bm in bookmarks
             if current.lower() in bm["name"].lower()
         ][:25]
@@ -275,6 +278,7 @@ class BookmarkCog(commands.Cog, name="Bookmark"):
         await player.extend(tracks)
 
         if mode == "replace" and was_active and vc:
+            player._bypass_track_loop_once = True
             vc.stop()
         elif vc and not vc.is_playing() and not vc.is_paused():
             music_cog = self.bot.get_cog("Music")
@@ -292,12 +296,6 @@ class BookmarkCog(commands.Cog, name="Bookmark"):
         await interaction.followup.send(
             embed=bookmark_loaded_embed(name, len(tracks), mode, locale=locale), ephemeral=True
         )
-
-        # Start playback if bot is in voice and nothing playing
-        if vc and not was_active and not vc.is_playing() and not vc.is_paused():
-            music_cog = self.bot.get_cog("Music")
-            if music_cog:
-                self.bot.track_task(music_cog._play_next(interaction.guild_id))
 
     async def _list(self, interaction: discord.Interaction) -> None:
         bookmarks = await self.bot.db.list_bookmarks(interaction.user.id, interaction.guild_id)

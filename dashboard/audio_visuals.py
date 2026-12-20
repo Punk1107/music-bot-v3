@@ -412,10 +412,21 @@ class GuildAutomationCurves:
     enabled: bool = False
 
     def set_lane(self, lane: str, points: Sequence[Sequence[float]]) -> None:
-        cleaned = sorted(
-            [(max(0.0, min(1.0, float(p[0]))), max(0.0, min(1.0, float(p[1])))) for p in points if len(p) >= 2],
-            key=lambda p: p[0],
-        )
+        if not isinstance(points, (list, tuple)):
+            return
+        parsed: List[Tuple[float, float]] = []
+        for p in points:
+            if not isinstance(p, (list, tuple)) or len(p) < 2:
+                continue
+            try:
+                px = float(p[0])
+                py = float(p[1])
+            except (TypeError, ValueError):
+                continue
+            if not (math.isfinite(px) and math.isfinite(py)):
+                continue
+            parsed.append((max(0.0, min(1.0, px)), max(0.0, min(1.0, py))))
+        cleaned = sorted(parsed, key=lambda pt: pt[0])
         if len(cleaned) < 2:
             return
         if lane == "volume":

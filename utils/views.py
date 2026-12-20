@@ -153,9 +153,9 @@ class MusicControlView(discord.ui.View):
                 embed=error_embed(t("title.not_in_voice", locale), t("error.not_in_voice", locale)), ephemeral=True
             )
             return False
-        if interaction.user.voice.channel != vc.channel:
+        if vc.channel and interaction.user.voice.channel != vc.channel:
             await interaction.response.send_message(
-                embed=error_embed(t("title.wrong_channel", locale), t("error.wrong_channel", locale, channel=vc.channel.name)), ephemeral=True
+                embed=error_embed(t("title.wrong_channel", locale), t("error.wrong_channel", locale, channel=getattr(vc.channel, "name", "voice"))), ephemeral=True
             )
             return False
         return True
@@ -326,10 +326,18 @@ class MusicControlView(discord.ui.View):
         if not await self._check(interaction):
             return
         player = self.bot.get_player(self.guild_id)
-        player.volume = max(0.0, round(player.volume - 0.1, 2))
+        new_vol = max(0.0, round(player.volume - 0.1, 2))
+        gov = getattr(self.bot, "governance", None)
+        if gov is not None and hasattr(gov, "get_guild"):
+            new_vol = gov.get_guild(self.guild_id).curfew.clamp_volume(new_vol)
+        player.volume = new_vol
         vc = self._vc(interaction)
         if vc and vc.source and hasattr(vc.source, "volume"):
             vc.source.volume = player.volume
+        if getattr(player, "dsp", None) and player.dsp.loudness_contour:
+            seek_svc = getattr(self.bot, "seek", None)
+            if seek_svc and hasattr(seek_svc, "hot_reload"):
+                self.bot.track_task(seek_svc.hot_reload(self.guild_id))
         if player.now_playing and player.now_playing_msg:
             try:
                 color = getattr(player, "_cached_base_color", None) or 0x5865F2
@@ -352,10 +360,18 @@ class MusicControlView(discord.ui.View):
         if not await self._check(interaction):
             return
         player = self.bot.get_player(self.guild_id)
-        player.volume = min(2.0, round(player.volume + 0.1, 2))
+        new_vol = min(2.0, round(player.volume + 0.1, 2))
+        gov = getattr(self.bot, "governance", None)
+        if gov is not None and hasattr(gov, "get_guild"):
+            new_vol = gov.get_guild(self.guild_id).curfew.clamp_volume(new_vol)
+        player.volume = new_vol
         vc = self._vc(interaction)
         if vc and vc.source and hasattr(vc.source, "volume"):
             vc.source.volume = player.volume
+        if getattr(player, "dsp", None) and player.dsp.loudness_contour:
+            seek_svc = getattr(self.bot, "seek", None)
+            if seek_svc and hasattr(seek_svc, "hot_reload"):
+                self.bot.track_task(seek_svc.hot_reload(self.guild_id))
         if player.now_playing and player.now_playing_msg:
             try:
                 color = getattr(player, "_cached_base_color", None) or 0x5865F2
@@ -385,6 +401,15 @@ class MusicControlView(discord.ui.View):
             )
             return
 
+        import inspect
+        deferred = False
+        if (
+            inspect.iscoroutinefunction(getattr(interaction.response, "defer", None))
+            and not interaction.response.is_done()
+        ):
+            await interaction.response.defer(ephemeral=True)
+            deferred = True
+
         track = player.now_playing
         dm_embed = discord.Embed(
             title=f"🎵 {track.title}",
@@ -405,17 +430,17 @@ class MusicControlView(discord.ui.View):
         )
         dm_embed.set_footer(text="Song Catcher • Music Bot Gen 5.0")
 
+        async def _reply(msg: str) -> None:
+            if deferred:
+                await interaction.followup.send(msg, ephemeral=True)
+            else:
+                await interaction.response.send_message(msg, ephemeral=True)
+
         try:
             await interaction.user.send(embed=dm_embed)
-            await interaction.response.send_message(
-                t("grab.success", locale, title=track.title),
-                ephemeral=True,
-            )
+            await _reply(t("grab.success", locale, title=track.title))
         except discord.Forbidden:
-            await interaction.response.send_message(
-                t("grab.dm_closed", locale),
-                ephemeral=True,
-            )
+            await _reply(t("grab.dm_closed", locale))
 
     @discord.ui.button(label="❤️ Favorite", style=discord.ButtonStyle.secondary, custom_id="mb_favorite", row=1)
     async def favorite(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
@@ -498,8 +523,47 @@ class QueueView(discord.ui.View):
         embed  = queue_embed(player, self.page, ITEMS_PER_PAGE, color, locale=locale)
         await interaction.response.edit_message(embed=embed, view=self)
 
+    async def _check_queue_control(self, interaction: discord.Interaction) -> bool:
+        """Verify user is in the same voice channel (and has DJ/Admin if required)."""
+        locale = get_locale_sync(self.guild_id)
+        member = interaction.user
+        if not isinstance(member, discord.Member):
+            return True
+        if member.guild_permissions.administrator:
+            return True
+        guild = interaction.guild or self.bot.get_guild(self.guild_id)
+        vc = guild.voice_client if guild else None
+        if vc and vc.channel:
+            user_voice = getattr(member, "voice", None)
+            if not user_voice or not user_voice.channel:
+                await interaction.response.send_message(
+                    embed=error_embed(t("title.not_in_voice", locale), t("error.not_in_voice", locale)),
+                    ephemeral=True,
+                )
+                return False
+            if user_voice.channel != vc.channel:
+                await interaction.response.send_message(
+                    embed=error_embed(t("title.wrong_channel", locale), t("error.wrong_channel", locale, channel=getattr(vc.channel, "name", "voice"))),
+                    ephemeral=True,
+                )
+                return False
+        if hasattr(self.bot, "db") and self.bot.db:
+            try:
+                cfg = await self.bot.db.get_server_config(self.guild_id)
+                if getattr(cfg, "dj_only", False) and getattr(cfg, "dj_role_id", None):
+                    roles = getattr(member, "roles", [])
+                    if not any(r.id == cfg.dj_role_id for r in roles):
+                        from utils.error_handler import dj_required_embed
+                        await interaction.response.send_message(embed=dj_required_embed(locale), ephemeral=True)
+                        return False
+            except Exception:
+                pass
+        return True
+
     @discord.ui.button(label="🔀 Shuffle", style=discord.ButtonStyle.primary, custom_id="q_shuffle")
     async def shuffle(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        if not await self._check_queue_control(interaction):
+            return
         player = self.bot.get_player(self.guild_id)
         player.undo_push("shuffle")
         player.cancel_prefetch()
@@ -515,6 +579,8 @@ class QueueView(discord.ui.View):
 
     @discord.ui.button(label="🗑 Clear", style=discord.ButtonStyle.danger, custom_id="q_clear")
     async def clear_queue(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        if not await self._check_queue_control(interaction):
+            return
         player = self.bot.get_player(self.guild_id)
         if len(player) > 0:
             player.undo_push("clear")
@@ -715,9 +781,9 @@ class VoteSkipView(discord.ui.View):
                 embed=error_embed(t("title.not_in_voice", self.locale), t("error.not_in_voice", self.locale)), ephemeral=True
             )
             return
-        if vc and interaction.user.voice.channel != vc.channel:
+        if vc and vc.channel and interaction.user.voice.channel != vc.channel:
             await interaction.response.send_message(
-                embed=error_embed(t("title.wrong_channel", self.locale), t("error.wrong_channel", self.locale, channel=vc.channel.name)), ephemeral=True
+                embed=error_embed(t("title.wrong_channel", self.locale), t("error.wrong_channel", self.locale, channel=getattr(vc.channel, "name", "voice"))), ephemeral=True
             )
             return
 
@@ -741,10 +807,13 @@ class VoteSkipView(discord.ui.View):
             if vc and (vc.is_playing() or vc.is_paused()):
                 vc.stop()
             if self._message:
-                await self._message.edit(
-                    embed=success_embed("Skipped! ⏭", t("vote.threshold_reached", self.locale, threshold=self.threshold)),
-                    view=None,
-                )
+                try:
+                    await self._message.edit(
+                        embed=success_embed("Skipped! ⏭", t("vote.threshold_reached", self.locale, threshold=self.threshold)),
+                        view=None,
+                    )
+                except Exception:
+                    pass
 
     @discord.ui.button(label="❌ Cancel Vote", style=discord.ButtonStyle.secondary, custom_id="vs_cancel")
     async def cancel_vote(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
@@ -846,9 +915,9 @@ class VoteClearView(discord.ui.View):
                 embed=error_embed(t("title.not_in_voice", self.locale), t("error.not_in_voice", self.locale)), ephemeral=True
             )
             return
-        if vc and interaction.user.voice.channel != vc.channel:
+        if vc and vc.channel and interaction.user.voice.channel != vc.channel:
             await interaction.response.send_message(
-                embed=error_embed(t("title.wrong_channel", self.locale), t("error.wrong_channel", self.locale, channel=vc.channel.name)), ephemeral=True
+                embed=error_embed(t("title.wrong_channel", self.locale), t("error.wrong_channel", self.locale, channel=getattr(vc.channel, "name", "voice"))), ephemeral=True
             )
             return
 
@@ -873,13 +942,16 @@ class VoteClearView(discord.ui.View):
             if hasattr(self.bot, "update_clean_board"):
                 self.bot.track_task(self.bot.update_clean_board(self.guild_id))
             if self._message:
-                await self._message.edit(
-                    embed=success_embed(
-                        "Queue Cleared! 🗑️",
-                        t("vote.clear_success", self.locale, threshold=self.threshold)
-                    ),
-                    view=None,
-                )
+                try:
+                    await self._message.edit(
+                        embed=success_embed(
+                            "Queue Cleared! 🗑️",
+                            t("vote.clear_success", self.locale, threshold=self.threshold)
+                        ),
+                        view=None,
+                    )
+                except Exception:
+                    pass
 
     @discord.ui.button(label="❌ Cancel Vote", style=discord.ButtonStyle.secondary, custom_id="vc_cancel")
     async def cancel_vote(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
@@ -981,9 +1053,9 @@ class VoteShuffleView(discord.ui.View):
                 embed=error_embed(t("title.not_in_voice", self.locale), t("error.not_in_voice", self.locale)), ephemeral=True
             )
             return
-        if vc and interaction.user.voice.channel != vc.channel:
+        if vc and vc.channel and interaction.user.voice.channel != vc.channel:
             await interaction.response.send_message(
-                embed=error_embed(t("title.wrong_channel", self.locale), t("error.wrong_channel", self.locale, channel=vc.channel.name)), ephemeral=True
+                embed=error_embed(t("title.wrong_channel", self.locale), t("error.wrong_channel", self.locale, channel=getattr(vc.channel, "name", "voice"))), ephemeral=True
             )
             return
 
@@ -1008,13 +1080,16 @@ class VoteShuffleView(discord.ui.View):
             if hasattr(self.bot, "update_clean_board"):
                 self.bot.track_task(self.bot.update_clean_board(self.guild_id))
             if self._message:
-                await self._message.edit(
-                    embed=success_embed(
-                        "Queue Shuffled! 🔀",
-                        t("vote.shuffle_success", self.locale, threshold=self.threshold)
-                    ),
-                    view=None,
-                )
+                try:
+                    await self._message.edit(
+                        embed=success_embed(
+                            "Queue Shuffled! 🔀",
+                            t("vote.shuffle_success", self.locale, threshold=self.threshold)
+                        ),
+                        view=None,
+                    )
+                except Exception:
+                    pass
 
     @discord.ui.button(label="❌ Cancel Vote", style=discord.ButtonStyle.secondary, custom_id="vsh_cancel")
     async def cancel_vote(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
@@ -1216,38 +1291,103 @@ class CleanBoardControlView(discord.ui.View):
     """
     Single-Message Clean Player Channel Board Controls (Phase 5).
     Persistent view designed to remain attached to the pinned player message.
+    Never mutates shared singleton button labels across guilds.
     """
 
-    def __init__(self, bot: "MusicBot", guild_id: Optional[int] = None) -> None:
+    def __init__(
+        self,
+        bot: "MusicBot",
+        guild_id: Optional[int] = None,
+        paused: Optional[bool] = None,
+    ) -> None:
         super().__init__(timeout=None)
         self.bot = bot
         self.guild_id = guild_id
+        if guild_id is not None and bot is not None:
+            self._sync_guild_labels(guild_id, paused=paused)
+
+    def _sync_guild_labels(self, gid: int, paused: Optional[bool] = None) -> None:
+        try:
+            guild = self.bot.get_guild(gid)
+            vc = guild.voice_client if guild else None
+            player = self.bot.get_player(gid)
+            is_paused = paused if paused is not None else bool(vc and vc.is_paused())
+            for child in self.children:
+                cid = getattr(child, "custom_id", None)
+                if cid == "board_playpause":
+                    child.label = "▶ Resume" if is_paused else "⏸ Pause"
+                elif cid == "board_loop":
+                    child.label = f"🔁 Loop: {player.loop_mode.value.capitalize()}"
+        except Exception:
+            pass
 
     def _get_gid(self, interaction: discord.Interaction) -> Optional[int]:
         return interaction.guild_id or self.guild_id
 
+    async def _check_board_access(self, interaction: discord.Interaction, gid: int) -> bool:
+        """Require user in bot's voice channel (and DJ role if dj_only enabled)."""
+        locale = get_locale_sync(gid)
+        member = interaction.user
+        if not isinstance(member, discord.Member):
+            return True
+        if member.guild_permissions.administrator:
+            return True
+        guild = self.bot.get_guild(gid)
+        vc = guild.voice_client if guild else None
+        if vc and vc.channel:
+            user_voice = getattr(member, "voice", None)
+            if not user_voice or not user_voice.channel:
+                await interaction.response.send_message(
+                    embed=error_embed(t("title.not_in_voice", locale), t("error.not_in_voice", locale)),
+                    ephemeral=True,
+                )
+                return False
+            if user_voice.channel != vc.channel:
+                await interaction.response.send_message(
+                    embed=error_embed(t("title.wrong_channel", locale), t("error.wrong_channel", locale, channel=getattr(vc.channel, "name", "voice"))),
+                    ephemeral=True,
+                )
+                return False
+        if hasattr(self.bot, "db") and self.bot.db:
+            try:
+                cfg = await self.bot.db.get_server_config(gid)
+                if getattr(cfg, "dj_only", False) and getattr(cfg, "dj_role_id", None):
+                    roles = getattr(member, "roles", [])
+                    if not any(r.id == cfg.dj_role_id for r in roles):
+                        from utils.error_handler import dj_required_embed
+                        await interaction.response.send_message(embed=dj_required_embed(locale), ephemeral=True)
+                        return False
+            except Exception:
+                pass
+        return True
+
     @discord.ui.button(label="⏯ Pause", style=discord.ButtonStyle.primary, custom_id="board_playpause", row=0)
     async def btn_playpause(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
         gid = self._get_gid(interaction)
-        if not gid:
+        if not gid or not await self._check_board_access(interaction, gid):
             return
         guild = self.bot.get_guild(gid)
         vc = guild.voice_client if guild else None
         player = self.bot.get_player(gid)
+        paused_override: Optional[bool] = None
         if vc and vc.is_playing():
             vc.pause()
             player.pause()
-            button.label = "▶ Resume"
+            paused_override = True
+            if self.guild_id is not None:
+                button.label = "▶ Resume"
         elif vc and vc.is_paused():
             vc.resume()
             player.resume()
-            button.label = "⏸ Pause"
-        await self._update_board(interaction)
+            paused_override = False
+            if self.guild_id is not None:
+                button.label = "⏸ Pause"
+        await self._update_board(interaction, paused_override=paused_override)
 
     @discord.ui.button(label="⏭ Skip", style=discord.ButtonStyle.secondary, custom_id="board_skip", row=0)
     async def btn_skip(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
         gid = self._get_gid(interaction)
-        if not gid:
+        if not gid or not await self._check_board_access(interaction, gid):
             return
         player = self.bot.get_player(gid)
         player.cancel_prefetch()
@@ -1264,7 +1404,7 @@ class CleanBoardControlView(discord.ui.View):
     @discord.ui.button(label="⏹ Stop", style=discord.ButtonStyle.danger, custom_id="board_stop", row=0)
     async def btn_stop(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
         gid = self._get_gid(interaction)
-        if not gid:
+        if not gid or not await self._check_board_access(interaction, gid):
             return
         player = self.bot.get_player(gid)
         player.cancel_prefetch()
@@ -1288,7 +1428,7 @@ class CleanBoardControlView(discord.ui.View):
     @discord.ui.button(label="🔀 Shuffle", style=discord.ButtonStyle.secondary, custom_id="board_shuffle", row=0)
     async def btn_shuffle(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
         gid = self._get_gid(interaction)
-        if not gid:
+        if not gid or not await self._check_board_access(interaction, gid):
             return
         player = self.bot.get_player(gid)
         player.undo_push("shuffle")
@@ -1301,17 +1441,22 @@ class CleanBoardControlView(discord.ui.View):
     @discord.ui.button(label="🔁 Loop", style=discord.ButtonStyle.secondary, custom_id="board_loop", row=0)
     async def btn_loop(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
         gid = self._get_gid(interaction)
-        if not gid:
+        if not gid or not await self._check_board_access(interaction, gid):
             return
         from models.enums import LoopMode
         player = self.bot.get_player(gid)
         modes = [LoopMode.OFF, LoopMode.TRACK, LoopMode.QUEUE]
         idx = (modes.index(player.loop_mode) + 1) % len(modes)
         player.loop_mode = modes[idx]
-        button.label = f"🔁 Loop: {player.loop_mode.value.capitalize()}"
+        if self.guild_id is not None:
+            button.label = f"🔁 Loop: {player.loop_mode.value.capitalize()}"
         await self._update_board(interaction)
 
-    async def _update_board(self, interaction: discord.Interaction) -> None:
+    async def _update_board(
+        self,
+        interaction: discord.Interaction,
+        paused_override: Optional[bool] = None,
+    ) -> None:
         from utils.embeds import request_channel_board_embed
         gid = self._get_gid(interaction)
         if not gid:
@@ -1325,12 +1470,13 @@ class CleanBoardControlView(discord.ui.View):
             except Exception:
                 pass
         embed = request_channel_board_embed(player, locale=locale)
+        fresh_view = CleanBoardControlView(self.bot, gid, paused=paused_override)
         if not interaction.response.is_done():
-            await interaction.response.edit_message(embed=embed, view=self)
+            await interaction.response.edit_message(embed=embed, view=fresh_view)
         else:
             try:
                 if interaction.message:
-                    await interaction.message.edit(embed=embed, view=self)
+                    await interaction.message.edit(embed=embed, view=fresh_view)
             except Exception:
                 pass
 

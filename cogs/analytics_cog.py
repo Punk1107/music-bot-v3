@@ -71,6 +71,19 @@ class AnalyticsCog(commands.Cog, name="Analytics"):
     def __init__(self, bot: "MusicBot") -> None:
         self.bot = bot
 
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.guild_id is None:
+            if not interaction.response.is_done():
+                await interaction.response.send_message(
+                    "❌ This command can only be used in a server.", ephemeral=True
+                )
+            else:
+                await interaction.followup.send(
+                    "❌ This command can only be used in a server.", ephemeral=True
+                )
+            return False
+        return True
+
     analytics = app_commands.Group(
         name        = "analytics",
         description = "📊 Tier Analytics — listening insights for your server",
@@ -318,18 +331,34 @@ class AnalyticsCog(commands.Cog, name="Analytics"):
                 f"— {c['plays']} plays"
             )
 
+        art_text = "\n".join(art_lines) or "*No data*"
+        if len(art_text) > 1024:
+            trimmed: list[str] = []
+            cur_len = 0
+            for ln in art_lines:
+                add_len = len(ln) + (1 if trimmed else 0)
+                if cur_len + add_len > 1000:
+                    break
+                trimmed.append(ln)
+                cur_len += add_len
+            art_text = "\n".join(trimmed) + "\n*…truncated*"
+
+        ch_text = "\n".join(ch_lines) or "*No data*"
+        if len(ch_text) > 1024:
+            ch_text = ch_text[:1020] + "…"
+
         embed = discord.Embed(
             title = "🎤  Top Artists & Channels",
             color = 0x6C5CE7,
         )
         embed.add_field(
             name   = f"🎵 Top Artists — last {days} days",
-            value  = "\n".join(art_lines) or "*No data*",
+            value  = art_text,
             inline = False,
         )
         embed.add_field(
             name   = "📺 Top Channels (Top 5)",
-            value  = "\n".join(ch_lines) or "*No data*",
+            value  = ch_text,
             inline = False,
         )
         embed.set_footer(text=f"📊 Tier Analytics · {_guild_name(interaction)}")
@@ -759,9 +788,22 @@ class AnalyticsCog(commands.Cog, name="Analytics"):
         grouped: dict[str, list[float]] = {}
         recent_dist: dict[str, float] = {}
         base_dist: dict[str, float] = {}
+        from models.track import Track
         for idx, r in enumerate(rows):
-            title = str(r.get("title") or "Unknown")
-            uploader = str(r.get("uploader") or "Unknown")
+            title = "Unknown"
+            uploader = "Unknown"
+            raw_td = r.get("track_data")
+            if raw_td:
+                try:
+                    tr = Track.from_json(raw_td)
+                    title = tr.title or "Unknown"
+                    uploader = tr.uploader or "Unknown"
+                except Exception:
+                    title = str(r.get("title") or "Unknown")
+                    uploader = str(r.get("uploader") or "Unknown")
+            else:
+                title = str(r.get("title") or "Unknown")
+                uploader = str(r.get("uploader") or "Unknown")
             age_days = idx * 0.35
             grouped.setdefault(title, []).append(age_days)
             base_dist[uploader] = base_dist.get(uploader, 0.0) + 1.0

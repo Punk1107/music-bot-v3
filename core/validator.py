@@ -80,12 +80,51 @@ def validate_search_query(query: str) -> tuple[bool, str]:
     return True, ""
 
 
+async def _is_public_host(host: str) -> tuple[bool, str]:
+    """Reject loopback, private, link-local, multicast, and reserved IPs (SSRF guard)."""
+    import ipaddress
+    import socket
+
+    if not host:
+        return False, "Missing hostname."
+    low = host.lower().strip(".")
+    if low in ("localhost", "localhost.localdomain") or low.endswith(".localhost") or low.endswith(".local"):
+        return False, "Local/internal hostnames are not allowed."
+
+    # 1. Direct IP literal check
+    try:
+        ip_obj = ipaddress.ip_address(low)
+        if not ip_obj.is_global:
+            return False, "Private or internal IP addresses are not allowed."
+        return True, ""
+    except ValueError:
+        pass
+
+    # 2. DNS resolution check (non-blocking)
+    try:
+        loop = asyncio.get_running_loop()
+        infos = await asyncio.wait_for(
+            loop.getaddrinfo(low, None, proto=socket.IPPROTO_TCP),
+            timeout=2.5,
+        )
+        for _fam, _type, _proto, _cname, sockaddr in infos:
+            ip_str = sockaddr[0]
+            ip_obj = ipaddress.ip_address(ip_str)
+            if not ip_obj.is_global:
+                return False, "Hostname resolves to a private or internal IP address."
+    except Exception:
+        # Offline / unresolvable hostname: allow caller to fail normally on connect,
+        # but never permit known internal names/IPs above.
+        pass
+    return True, ""
+
+
 async def validate_url(
     url: str,
     session: Optional[aiohttp.ClientSession] = None,
 ) -> tuple[bool, str]:
     """
-    Run a URL through all 7 stages.
+    Run a URL through all 7 stages (including scheme & SSRF guards).
     Returns (is_safe, reason_if_blocked).
 
     Args:
@@ -99,7 +138,14 @@ async def validate_url(
     except Exception:
         return False, "Malformed URL."
 
-    netloc = parsed.netloc.lower()
+    # Stage 0: Scheme & hostname validation (blocks file://, ftp://, javascript:, etc.)
+    if parsed.scheme.lower() not in ("http", "https"):
+        return False, "Only http:// and https:// URLs are allowed."
+
+    host = (parsed.hostname or "").lower()
+    if not host:
+        return False, "Malformed URL (missing host)."
+    domain = host.removeprefix("www.")
     path   = parsed.path.lower()
 
     # Stage 1: Pattern blacklist
@@ -107,14 +153,14 @@ async def validate_url(
         if pattern.search(url):
             return False, "URL contains blacklisted content pattern."
 
-    # Stage 2: Domain blacklist
-    domain = netloc.lstrip("www.")
-    if domain in _DOMAIN_BLACKLIST:
-        return False, f"Domain '{domain}' is not allowed."
+    # Stage 2: Domain blacklist (exact or subdomain)
+    for blocked in _DOMAIN_BLACKLIST:
+        if domain == blocked or domain.endswith(f".{blocked}"):
+            return False, f"Domain '{domain}' is not allowed."
 
-    # Stage 3: TLD blacklist
+    # Stage 3: TLD blacklist (check hostname without :port)
     for tld in _TLD_BLACKLIST:
-        if netloc.endswith(tld):
+        if host.endswith(tld):
             return False, f"Top-level domain '{tld}' is not allowed."
 
     # Stage 4: Provider whitelist (if recognised, skip further checks)
@@ -122,19 +168,38 @@ async def validate_url(
         if domain == provider or domain.endswith(f".{provider}"):
             return True, ""
 
-    # Stage 5: Audio extension check (allow direct audio file URLs)
+    # SSRF guard before allowing arbitrary direct media extensions or HEAD requests
+    is_pub, reason = await _is_public_host(host)
+    if not is_pub:
+        return False, reason
+
+    # Stage 5: Audio extension check (allow direct public audio file URLs)
     for ext in _AUDIO_EXTENSIONS:
         if path.endswith(ext):
             return True, ""
 
-    # Stage 6: Async content-type sniffing
+    # Stage 6: Async content-type sniffing (validate redirects manually to prevent SSRF)
     if session:
         try:
+            from urllib.parse import urljoin
+            cur_url = url
             async with asyncio.timeout(5.0):
-                async with session.head(url, allow_redirects=True) as resp:
-                    ct = resp.headers.get("Content-Type", "")
-                    if any(t in ct for t in ("audio/", "video/", "application/ogg")):
-                        return True, ""
+                for _ in range(4):
+                    async with session.head(cur_url, allow_redirects=False) as resp:
+                        if resp.status in (301, 302, 303, 307, 308) and resp.headers.get("Location"):
+                            next_url = urljoin(cur_url, resp.headers["Location"])
+                            np = urlparse(next_url)
+                            if np.scheme.lower() not in ("http", "https"):
+                                return False, "Redirect to non-HTTP scheme blocked."
+                            ok_hop, hop_reason = await _is_public_host((np.hostname or "").lower())
+                            if not ok_hop:
+                                return False, hop_reason
+                            cur_url = next_url
+                            continue
+                        ct = resp.headers.get("Content-Type", "")
+                        if any(t in ct for t in ("audio/", "video/", "application/ogg")):
+                            return True, ""
+                        break
         except Exception:
             pass
 

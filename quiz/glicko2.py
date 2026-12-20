@@ -43,7 +43,8 @@ def _g(phi: float) -> float:
 
 
 def _expected(mu: float, mu_j: float, phi_j: float) -> float:
-    return 1.0 / (1.0 + math.exp(-_g(phi_j) * (mu - mu_j)))
+    exponent = max(-60.0, min(60.0, -_g(phi_j) * (mu - mu_j)))
+    return 1.0 / (1.0 + math.exp(exponent))
 
 
 def glicko2_update(
@@ -64,6 +65,7 @@ def glicko2_update(
     mu = player.mu
     phi = player.phi
     sigma = max(1e-4, player.volatility)
+    tau = max(1e-6, float(tau))
 
     if not matches:
         # Step 6 only: rating deviation increases slightly during inactivity
@@ -249,8 +251,10 @@ class QuizTournamentBracket:
         return t_now <= self._steal_deadline and int(user_id) != self._steal_excluded_uid
 
     def record_match_winner(self, match_id: int, winner_id: int) -> bool:
+        if winner_id is None or self.champion is not None:
+            return False
         match = next((m for m in self.matches if m.match_id == match_id and m.round_num == self.round_num), None)
-        if not match or winner_id not in (match.player_a, match.player_b):
+        if not match or match.winner is not None or winner_id not in (match.player_a, match.player_b):
             return False
         match.winner = winner_id
         # Advance bracket if all matches in current round are complete

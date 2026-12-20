@@ -295,6 +295,9 @@ class MusicBot(commands.Bot):
         """Called once before the bot connects — ideal for async init."""
         logger.info("🚀 Music Bot V3 initialising…")
 
+        # Bind global slash-command error handler on discord.py 2.x CommandTree
+        self.tree.on_error = self.on_application_command_error  # type: ignore[method-assign]
+
         # Initialise stability subsystems
         self.metrics           = metrics_module.MetricsCollector(self)
         self.mem_leak_detector = MemoryLeakDetector()
@@ -425,7 +428,7 @@ class MusicBot(commands.Bot):
         _task_loops = [
             loop_obj for loop_obj in [
                 self._idle_check, self._queue_save, self._np_refresh,
-                self._cache_prune, self._analytics_prune,
+                self._cache_prune, self._analytics_prune, self._daily_backup,
                 self._session_heartbeat, self._scheduled_playback,
                 self._memory_pressure, self._metrics_snapshot,
                 self._memory_leak_detect, self._dead_task_watchdog,
@@ -441,18 +444,14 @@ class MusicBot(commands.Bot):
         if pending_loop_tasks:
             await asyncio.gather(*pending_loop_tasks, return_exceptions=True)
 
-        current_task  = asyncio.current_task()
-        floating_tasks = [
-            task_item for task_item in asyncio.all_tasks()
-            if task_item is not current_task and not task_item.done()
-        ]
-        if floating_tasks:
-            logger.info(
-                "Cancelling %d floating asyncio task(s)…", len(floating_tasks)
-            )
-            for ft in floating_tasks:
-                ft.cancel()
-            await asyncio.gather(*floating_tasks, return_exceptions=True)
+        # Cancel only bot-owned background tasks first so discord.py gateway/voice
+        # and aiohttp webserver tasks stay alive for graceful session flush & disconnect.
+        bg_tasks = [t_item for t_item in list(self._background_tasks) if not t_item.done()]
+        if bg_tasks:
+            logger.info("Cancelling %d background task(s)…", len(bg_tasks))
+            for bt in bg_tasks:
+                bt.cancel()
+            await asyncio.gather(*bg_tasks, return_exceptions=True)
 
         # Tier-S+ F11: Persist FULL session state (including now_playing position)
         for guild_id, player in list(self._players.items()):
@@ -604,6 +603,7 @@ class MusicBot(commands.Bot):
                                 if not vc or not vc.is_connected():
                                     vc = cast(discord.VoiceClient, await cast(Any, vc_ch).connect(timeout=10.0))
                                     player.last_channel_id = vc_ch.id
+                                    player.intentional_disconnect = False
                                 music_cog = _get_music_cog(self)
                                 if music_cog and (not vc or (not vc.is_playing() and not vc.is_paused())):
                                     await music_cog._play_next(guild.id)
@@ -727,6 +727,37 @@ class MusicBot(commands.Bot):
                             await vc.move_to(cast(Any, dest_ch))
                             player.last_channel_id = dest_ch.id
                             logger.info("Smart Follow-Me: migrated guild %d to %s", guild.id, dest_ch.name)
+                    elif getattr(fm, "_candidate_channel_id", None) is not None:
+                        # Schedule a delayed hysteresis re-check so migration completes
+                        # after hold_seconds even if no further voice state event arrives.
+                        async def _delayed_follow_me(
+                            _guild_id: int = guild.id,
+                            _hold: float = float(getattr(fm, "hold_seconds", 5.0)) + 0.25,
+                        ) -> None:
+                            await asyncio.sleep(_hold)
+                            g_now = self.get_guild(_guild_id)
+                            if not g_now:
+                                return
+                            vc_now = _get_voice_client(g_now)
+                            vc_ch_now = _get_voice_channel(vc_now)
+                            if not vc_now or not vc_ch_now:
+                                return
+                            fm_now = gov.get_guild(_guild_id).follow_me
+                            if not fm_now.enabled:
+                                return
+                            cmap_now = {
+                                ch.id: [m.id for m in ch.members if not m.bot]
+                                for ch in g_now.voice_channels
+                            }
+                            d_id = fm_now.evaluate_migration(vc_ch_now.id, cmap_now)
+                            if d_id is not None:
+                                d_ch = g_now.get_channel(d_id)
+                                if d_ch and hasattr(vc_now, "move_to"):
+                                    await vc_now.move_to(cast(Any, d_ch))
+                                    self.get_player(_guild_id).last_channel_id = d_ch.id
+                                    logger.info("Smart Follow-Me (delayed): migrated guild %d to %s", _guild_id, d_ch.name)
+
+                        self.track_task(_delayed_follow_me(), name=f"follow_me_{guild.id}")
             except Exception as fm_exc:
                 logger.debug("Smart Follow-Me check skipped: %s", fm_exc)
 
@@ -1102,6 +1133,7 @@ class MusicBot(commands.Bot):
                 vc = await author_vc_ch.connect(timeout=10.0)
                 player.last_channel_id = author_vc_ch.id
                 player.text_channel    = message.channel
+                player.intentional_disconnect = False
             except Exception as exc:
                 logger.warning("RC join failed: %s", exc)
                 return
@@ -1432,8 +1464,25 @@ class MusicBot(commands.Bot):
     async def _scheduled_playback(self) -> None:
         """
         Poll `scheduled_tasks` table every 30s using distributed worker locking (`locked_by`).
-        Automatically joins the target voice channel and plays the scheduled query.
+        Also enforces active Curfew / Quiet Hours volume caps across active guilds.
         """
+        # Gen 6.0 Feature 4.2: Enforce active Curfew / Quiet Hours volume caps across guilds
+        try:
+            gov = getattr(self, "governance", None)
+            if gov is not None and hasattr(gov, "_guilds"):
+                now_utc = datetime.now(timezone.utc)
+                for gid, gst in list(gov._guilds.items()):
+                    if gst.curfew.is_active_at(now_utc):
+                        p = self._players.get(gid)
+                        if p is not None and p.volume > gst.curfew.max_volume:
+                            p.volume = gst.curfew.max_volume
+                            g = self.get_guild(gid)
+                            g_vc = _get_voice_client(g)
+                            if g_vc and g_vc.source and hasattr(g_vc.source, "volume"):
+                                setattr(g_vc.source, "volume", p.volume)
+        except Exception as curfew_exc:
+            logger.debug("Curfew enforcement tick error: %s", curfew_exc)
+
         try:
             due_tasks = await self.db.claim_due_scheduled_tasks(config.WORKER_ID)
         except Exception as exc:
@@ -1451,6 +1500,7 @@ class MusicBot(commands.Bot):
             tc_id = int(task_row["text_channel_id"])
             query = str(task_row["query"])
             user_id = int(task_row["user_id"])
+            had_error = False
 
             try:
                 guild = self.get_guild(guild_id)
@@ -1467,10 +1517,12 @@ class MusicBot(commands.Bot):
                 if not vc or not vc.is_connected():
                     vc = await voice_ch.connect(timeout=10.0)
                     player.last_channel_id = voice_ch.id
+                    player.intentional_disconnect = False
                 elif vc_ch and vc_ch.id != voice_ch.id:
                     try:
                         await vc.move_to(voice_ch)
                         player.last_channel_id = voice_ch.id
+                        player.intentional_disconnect = False
                     except Exception as move_exc:
                         logger.warning("Scheduled playback move voice error: %s", move_exc)
                 if isinstance(text_ch, discord.TextChannel):
@@ -1519,11 +1571,12 @@ class MusicBot(commands.Bot):
                     if not vc.is_playing() and not vc.is_paused():
                         await music_cog._play_next(guild_id)
             except Exception as exc:
+                had_error = True
                 logger.warning("Scheduled playback execution error (task %d, guild %d): %s", task_id, guild_id, exc)
             finally:
                 try:
                     dow = str(task_row.get("days_of_week") or "").lower()
-                    if dow == "once" and hasattr(self.db, "deactivate_scheduled_task"):
+                    if not had_error and dow == "once" and hasattr(self.db, "deactivate_scheduled_task"):
                         await self.db.deactivate_scheduled_task(task_id)
                     await self.db.release_scheduled_task_lock(task_id)
                 except Exception:

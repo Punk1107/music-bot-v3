@@ -89,11 +89,11 @@ class DSPCog(commands.Cog, name="DSP"):
 
         guild = interaction.guild
         vc = guild.voice_client if guild else None
-        if vc and vc.channel != member.voice.channel:
+        if vc and vc.channel and vc.channel != member.voice.channel:
             await interaction.followup.send(
                 embed=error_embed(
                     t("title.wrong_channel", locale),
-                    t("error.wrong_channel", locale, channel=vc.channel.name),
+                    t("error.wrong_channel", locale, channel=getattr(vc.channel, "name", "voice")),
                 ),
                 ephemeral=True,
             )

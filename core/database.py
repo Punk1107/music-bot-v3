@@ -701,6 +701,22 @@ class DatabaseManager:
         finally:
             bootstrap_conn.close()
 
+        # Step 2: Open Primary Master Connection Pool
+        self.router.master_pool = await aiomysql.create_pool(
+            host=self._host,
+            port=self._port,
+            user=self._user,
+            password=self._password,
+            db=self._db_name,
+            minsize=self._pool_min,
+            maxsize=self._pool_max,
+            charset=self._charset,
+            autocommit=False,
+            cursorclass=aiomysql.DictCursor,
+            connect_timeout=config.DB_CONNECT_TIMEOUT,
+            init_command="SET SESSION time_zone = '+00:00'",
+        )
+
         # Step 3: Phase 3 Optional Read-Replica Pool
         if config.DB_REPLICA_HOST:
             try:
@@ -716,7 +732,7 @@ class DatabaseManager:
                     autocommit=True,
                     cursorclass=aiomysql.DictCursor,
                     connect_timeout=config.DB_CONNECT_TIMEOUT,
-                    init_command="SET SESSION time_zone = '+00:00', NAMES utf8mb4 COLLATE utf8mb4_unicode_ci",
+                    init_command="SET SESSION time_zone = '+00:00'",
                 )
                 logger.info("✅ MySQL Read-Replica Pool connected at %s:%d", config.DB_REPLICA_HOST, config.DB_REPLICA_PORT)
             except Exception as exc:
@@ -2331,11 +2347,13 @@ class DatabaseManager:
                                COUNT(pt.id) AS track_count
                         FROM user_playlists p
                         LEFT JOIN playlist_tracks pt ON pt.playlist_id = p.id
-                        WHERE p.user_id = ? OR p.is_public = 1
+                        WHERE p.user_id = ?
+                           OR (p.guild_id = ? AND p.is_public = 1)
+                           OR (p.scope = 'global' AND p.is_public = 1)
                         GROUP BY p.id
                         ORDER BY p.created_at DESC
                         """,
-                        (user_id,),
+                        (user_id, guild_id),
                     )
                 else:
                     cursor = await conn.execute(
@@ -2580,11 +2598,16 @@ class DatabaseManager:
                     f"""
                     UPDATE scheduled_tasks
                     SET locked_by = %s,
-                        last_run_at = CURRENT_TIMESTAMP(3)
+                        last_run_at = UTC_TIMESTAMP(3)
                     WHERE is_active = TRUE
                       AND {time_cond}
                       AND (last_run_at IS NULL OR last_run_at < (UTC_TIMESTAMP(3) - INTERVAL 65 SECOND))
-                      AND (locked_by IS NULL OR locked_by = %s)
+                      AND (
+                          locked_by IS NULL
+                          OR locked_by = %s
+                          OR last_run_at IS NULL
+                          OR last_run_at < (UTC_TIMESTAMP(3) - INTERVAL 300 SECOND)
+                      )
                     """,
                     (worker_id, current_time_str, next_min_str, worker_id),
                 )
@@ -2609,7 +2632,12 @@ class DatabaseManager:
                     WHERE is_active = 1
                       AND substr(scheduled_time, 1, 5) = ?
                       AND (last_run_at IS NULL OR last_run_at < datetime('now', '-65 seconds'))
-                      AND (locked_by IS NULL OR locked_by = ?)
+                      AND (
+                          locked_by IS NULL
+                          OR locked_by = ?
+                          OR last_run_at IS NULL
+                          OR last_run_at < datetime('now', '-300 seconds')
+                      )
                     """,
                     (current_time_str[:5], worker_id),
                 )
@@ -2646,7 +2674,7 @@ class DatabaseManager:
                 if "id" in task:
                     skipped_ids.append(task["id"])
 
-        if skipped_ids and self.is_mysql_active:
+        if skipped_ids:
             for sid in skipped_ids:
                 try:
                     await self.release_scheduled_task_lock(sid)
@@ -2665,6 +2693,13 @@ class DatabaseManager:
                 )
 
             await self._run_mysql(_op)
+        else:
+            async with self._sqlite_connect() as conn:
+                await conn.execute(
+                    "UPDATE scheduled_tasks SET locked_by = NULL WHERE id = ?",
+                    (task_id,),
+                )
+                await conn.commit()
 
     async def deactivate_scheduled_task(self, task_id: int) -> bool:
         """Mark a scheduled task as inactive (e.g. after a 'once' task completes)."""
@@ -3437,7 +3472,7 @@ class DatabaseManager:
                 if self.is_mysql_active:
                     async def _fav_op(conn: aiomysql.Connection, cur: aiomysql.DictCursor) -> list[dict]:
                         await cur.execute(
-                            "SELECT track_data FROM favorites WHERE guild_id = %s ORDER BY added_at DESC LIMIT 100",
+                            "SELECT track_data FROM favorites WHERE guild_id = %s ORDER BY created_at DESC LIMIT 100",
                             (guild_id,),
                         )
                         return list(await cur.fetchall())
@@ -3445,7 +3480,7 @@ class DatabaseManager:
                 else:
                     async with self._sqlite_connect() as conn:
                         cur = await conn.execute(
-                            "SELECT track_data FROM favorites WHERE guild_id = ? ORDER BY added_at DESC LIMIT 100",
+                            "SELECT track_data FROM favorites WHERE guild_id = ? ORDER BY created_at DESC LIMIT 100",
                             (guild_id,),
                         )
                         rows = [dict(r) for r in await cur.fetchall()]

@@ -159,9 +159,13 @@ class PsychoacousticPCMTransformer(discord.AudioSource):
                 dsp.last_cqt = self._cqt_analyzer.compute(mono_cqt)
             self._rolling_rms = (0.75 * self._rolling_rms + 0.25 * rms) if self._rolling_rms > 0 else rms
             if self._rolling_rms > 1e-6:
-                rms_db = round(20.0 * math.log10(self._rolling_rms), 2)
+                vol_scale = max(1e-3, float(getattr(self.original, "volume", 1.0)))
+                norm_rms = self._rolling_rms / vol_scale
+                rms_db = round(20.0 * math.log10(max(1e-6, norm_rms)), 2)
                 if dsp.compare_dry_mode:
-                    dsp.last_dry_rms_db = rms_db
+                    # Subtract the makeup gain FFmpeg already applied in DRY mode to prevent closed-loop oscillation
+                    applied_makeup = float(dsp.compare_makeup_db) if abs(float(dsp.compare_makeup_db)) >= 0.1 else 0.0
+                    dsp.last_dry_rms_db = round(rms_db - applied_makeup, 2)
                 else:
                     dsp.last_wet_rms_db = rms_db
                 if dsp.last_dry_rms_db is not None and dsp.last_wet_rms_db is not None:

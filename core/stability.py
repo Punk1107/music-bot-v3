@@ -367,7 +367,10 @@ class DeadTaskWatchdog:
                 _RESTART_BACKOFFS[min(wt.backoff_idx, len(_RESTART_BACKOFFS) - 1)],
             )
             try:
-                wt.loop.restart()
+                if wt.loop.is_running():
+                    wt.loop.restart()
+                else:
+                    wt.loop.start()
             except Exception as exc:
                 logger.error("🐕 Watchdog: failed to restart '%s': %s", wt.name, exc)
 

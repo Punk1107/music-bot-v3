@@ -92,7 +92,7 @@ def estimate_bpm_autocorr(
     Estimate BPM via normalized autocorrelation over τ ∈ [τ_min, τ_max]:
         BPM = (60 · f_e) / argmax_{τ} R_ee(τ)
     """
-    if not envelope or env_fs <= 0.0:
+    if not envelope or env_fs <= 0.0 or min_bpm <= 0.0 or max_bpm <= 0.0 or max_bpm < min_bpm:
         return None
     tau_min = max(1, int(math.floor((60.0 * env_fs) / max_bpm)))
     tau_max = min(len(envelope) - 2, int(math.ceil((60.0 * env_fs) / min_bpm)))
@@ -133,9 +133,15 @@ def fold_bpm_ratio(bpm_a: float, bpm_b: float, min_ratio: float = 0.85, max_rati
     Compute tempo ratio BPM_B / BPM_A with half/double-time octave folding
     and safe musical clamping so beatmatching never causes extreme pitch/tempo distortion.
     """
-    if bpm_a <= 0.0 or bpm_b <= 0.0:
+    if (
+        not (math.isfinite(bpm_a) and math.isfinite(bpm_b))
+        or bpm_a <= 0.0
+        or bpm_b <= 0.0
+    ):
         return 1.0
     ratio = bpm_b / bpm_a
+    if not math.isfinite(ratio) or ratio <= 0.0:
+        return 1.0
     while ratio > 1.5:
         ratio *= 0.5
     while ratio < 0.67:
@@ -309,6 +315,7 @@ def rbj_peaking_eq(
         H(z) = (b0 + b1·z⁻¹ + b2·z⁻²) / (a0 + a1·z⁻¹ + a2·z⁻²)
         A = 10^(G_dB / 40),  α = sin(ω0) / (2Q)
     """
+    sample_rate = max(1000.0, float(sample_rate))
     f0 = max(10.0, min(sample_rate * 0.48, float(freq_hz)))
     q_safe = max(0.3, min(10.0, float(q)))
     g_safe = max(-12.0, min(12.0, float(gain_db)))
@@ -337,6 +344,7 @@ def narrowband_notch_biquad(
         H_k(z) = (1 - 2·cos(ω_k)z⁻¹ + z⁻²) / (1 - 2r·cos(ω_k)z⁻¹ + r²·z⁻²)
         r ≈ 1 - (π · Δf / f_s),   Δf = f_k / Q
     """
+    sample_rate = max(1000.0, float(sample_rate))
     f_k = max(10.0, min(sample_rate * 0.48, float(freq_hz)))
     q_safe = max(1.0, min(100.0, float(q)))
     w_k = 2.0 * math.pi * f_k / sample_rate
@@ -697,10 +705,13 @@ def linkwitz_riley_4th_hpf_mag_sq(freq_hz: float, cutoff_hz: float = 25.0) -> fl
         |H(jω)|² = (ω / ω_c)⁸ / (1 + (ω / ω_c)⁴)²
     At f = f_c, |H(jω_c)|² = 0.25 (-6.02 dB).
     """
-    if freq_hz <= 0.0 or cutoff_hz <= 0.0:
+    if not (math.isfinite(freq_hz) and math.isfinite(cutoff_hz)) or freq_hz <= 0.0 or cutoff_hz <= 0.0:
         return 0.0
-    ratio4 = (freq_hz / cutoff_hz) ** 4
-    return (ratio4 * ratio4) / ((1.0 + ratio4) ** 2)
+    inv_ratio = cutoff_hz / freq_hz
+    if inv_ratio > 1e50:
+        return 0.0
+    inv4 = inv_ratio ** 4
+    return 1.0 / ((1.0 + inv4) ** 2)
 
 
 # ── 1.19 Loudness-Matched A/B Compare: Exact RMS Gain Delta ──────────────────

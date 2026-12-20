@@ -34,6 +34,7 @@ class QuizCog(commands.Cog, name="Quiz"):
     def __init__(self, bot: "MusicBot") -> None:
         self.bot = bot
         self._active_sessions: dict[int, QuizSession] = {}
+        self._start_locks: dict[int, asyncio.Lock] = {}
         self._glicko: dict[int, Glicko2Registry] = {}
         self._tournaments: dict[int, QuizTournamentBracket] = {}
 
@@ -79,51 +80,52 @@ class QuizCog(commands.Cog, name="Quiz"):
             return
 
         locale = await get_locale(guild_id, self.bot.db)
-
-        if guild_id in self._active_sessions and self._active_sessions[guild_id].is_active:
-            await interaction.followup.send(
-                embed=error_embed("Quiz in Progress", "A music quiz is already active in this server! Finish it first."),
-                ephemeral=True,
-            )
-            return
-
-        member = interaction.user
-        if not isinstance(member, discord.Member) or not member.voice or not member.voice.channel:
-            await interaction.followup.send(
-                embed=error_embed(t("title.not_in_voice", locale), t("error.not_in_voice", locale)),
-                ephemeral=True,
-            )
-            return
-
-        channel = member.voice.channel
-        guild = interaction.guild
-        vc = guild.voice_client if guild else None
-
-        if not vc:
-            try:
-                vc = await channel.connect(self_deaf=True)
-            except Exception as e:
+        start_lock = self._start_locks.setdefault(guild_id, asyncio.Lock())
+        async with start_lock:
+            if guild_id in self._active_sessions and self._active_sessions[guild_id].is_active:
                 await interaction.followup.send(
-                    embed=error_embed("Voice Connection Failed", str(e)), ephemeral=True
+                    embed=error_embed("Quiz in Progress", "A music quiz is already active in this server! Finish it first."),
+                    ephemeral=True,
                 )
                 return
-        elif vc.channel != channel:
-            await interaction.followup.send(
-                embed=error_embed(t("title.wrong_channel", locale), t("error.wrong_channel", locale, channel=vc.channel.name)),
-                ephemeral=True,
-            )
-            return
 
-        # Initialize session
-        session = QuizSession(
-            bot=self.bot,
-            guild_id=guild_id,
-            channel=interaction.channel,  # type: ignore
-            total_rounds=rounds,
-            source=source,
-        )
-        self._active_sessions[guild_id] = session
-        session.is_active = True
+            member = interaction.user
+            if not isinstance(member, discord.Member) or not member.voice or not member.voice.channel:
+                await interaction.followup.send(
+                    embed=error_embed(t("title.not_in_voice", locale), t("error.not_in_voice", locale)),
+                    ephemeral=True,
+                )
+                return
+
+            channel = member.voice.channel
+            guild = interaction.guild
+            vc = guild.voice_client if guild else None
+
+            if not vc:
+                try:
+                    vc = await channel.connect(self_deaf=True)
+                except Exception as e:
+                    await interaction.followup.send(
+                        embed=error_embed("Voice Connection Failed", str(e)), ephemeral=True
+                    )
+                    return
+            elif vc.channel and vc.channel != channel:
+                await interaction.followup.send(
+                    embed=error_embed(t("title.wrong_channel", locale), t("error.wrong_channel", locale, channel=getattr(vc.channel, "name", "voice"))),
+                    ephemeral=True,
+                )
+                return
+
+            # Initialize session atomically inside start_lock
+            session = QuizSession(
+                bot=self.bot,
+                guild_id=guild_id,
+                channel=interaction.channel,  # type: ignore
+                total_rounds=rounds,
+                source=source,
+            )
+            self._active_sessions[guild_id] = session
+            session.is_active = True
 
         start_embed = discord.Embed(
             title="🎮 Blind Music Quiz Starting!",
@@ -172,9 +174,18 @@ class QuizCog(commands.Cog, name="Quiz"):
                     stream_url = None
 
                 if not stream_url:
+                    session.round_active = False
                     continue
 
-                # Play snippet for 20 seconds (bump _play_seq first so MusicCog._after_track ignoresvc.stop())
+                # Refresh live VoiceClient and verify still connected before spawning FFmpeg
+                guild_now = self.bot.get_guild(guild_id)
+                live_vc = guild_now.voice_client if guild_now else vc
+                if not live_vc or not live_vc.is_connected():
+                    session.round_active = False
+                    break
+                vc = live_vc
+
+                # Play snippet for 20 seconds (bump _play_seq first so MusicCog._after_track ignores vc.stop())
                 if hasattr(self.bot, "get_player"):
                     _p = self.bot.get_player(guild_id)
                     if _p is not None:
@@ -195,7 +206,15 @@ class QuizCog(commands.Cog, name="Quiz"):
                     http_headers=getattr(track, "http_headers", None),
                 )
                 source = discord.FFmpegPCMAudio(stream_url, **ffmpeg_opts)
-                vc.play(source)
+                try:
+                    vc.play(source)
+                except Exception:
+                    try:
+                        source.cleanup()
+                    except Exception:
+                        pass
+                    session.round_active = False
+                    break
 
                 # Send Question View
                 view = QuizQuestionView(session, options)
@@ -233,7 +252,7 @@ class QuizCog(commands.Cog, name="Quiz"):
                     await q_msg.edit(view=view)
                 except Exception:
                     pass
-                if vc.is_playing():
+                if vc.is_playing() or vc.is_paused():
                     vc.stop()
 
                 # Announce round conclusion
@@ -280,8 +299,16 @@ class QuizCog(commands.Cog, name="Quiz"):
         except Exception as exc:
             logger.error("Quiz session error: %s", exc)
         finally:
+            session.round_active = False
             session.is_active = False
             self._active_sessions.pop(guild_id, None)
+            try:
+                g_end = self.bot.get_guild(guild_id)
+                end_vc = g_end.voice_client if g_end else vc
+                if end_vc and (end_vc.is_playing() or end_vc.is_paused()):
+                    end_vc.stop()
+            except Exception:
+                pass
 
     @quiz_group.command(name="leaderboard", description="Display the guild's Music Quiz Leaderboard")
     @app_commands.describe(limit="Number of top players to display (default: 10)")
@@ -428,7 +455,9 @@ class QuizCog(commands.Cog, name="Quiz"):
             vc = interaction.guild.voice_client if interaction.guild else None
             member = interaction.user
             ch = (vc.channel if vc and vc.channel else (member.voice.channel if isinstance(member, discord.Member) and member.voice else None))
-            listeners = [m.id for m in ch.members if not m.bot] if ch else [interaction.user.id]
+            listeners = [m.id for m in ch.members if not m.bot] if ch else []
+            if not listeners:
+                listeners = [interaction.user.id]
             holder = pst.aux.start(listeners)
             await interaction.followup.send(
                 embed=success_embed("🎧 Pass the Aux Started", f"Aux Token granted to <@{holder}>! ({len(listeners)} listener(s) in ring)")

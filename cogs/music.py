@@ -1012,6 +1012,8 @@ class MusicCog(commands.Cog, name="Music"):
             return
         locale = await get_locale(interaction.guild_id, self.bot.db)
         player = self.bot.get_player(interaction.guild_id)
+        if hasattr(self.bot, "radio_watchdog") and self.bot.radio_watchdog:
+            self.bot.radio_watchdog.unregister(interaction.guild_id)
         player.reset()
         player.intentional_disconnect = True  # must come AFTER reset() so it sticks
         await self.bot.db.clear_queue(interaction.guild_id)
@@ -1052,13 +1054,19 @@ class MusicCog(commands.Cog, name="Music"):
 
         # ── Spotify URL ──────────────────────────────────────────────────────
         if self.bot.spotify.is_spotify_url(query):
-            tracks = await self.bot.sp_breaker.call(
-                self.bot.spotify.resolve,
-                query,
-                self.bot.http_session,
-                self.bot.youtube,
-                config.MAX_PLAYLIST_TRACKS,
-            )
+            try:
+                tracks = await self.bot.sp_breaker.call(
+                    self.bot.spotify.resolve,
+                    query,
+                    self.bot.http_session,
+                    self.bot.youtube,
+                    config.MAX_PLAYLIST_TRACKS,
+                )
+            except CircuitBreakerOpen:
+                await interaction.followup.send(
+                    embed=error_embed("Service Busy", t("error.circuit_open", locale)), ephemeral=True
+                )
+                return
             if not tracks:
                 await interaction.followup.send(
                     embed=error_embed("Spotify Error", t("error.no_results", locale, query=query)), ephemeral=True
@@ -1239,13 +1247,19 @@ class MusicCog(commands.Cog, name="Music"):
 
         # ── Spotify URL ──────────────────────────────────────────────────────
         if self.bot.spotify.is_spotify_url(query):
-            tracks = await self.bot.sp_breaker.call(
-                self.bot.spotify.resolve,
-                query,
-                self.bot.http_session,
-                self.bot.youtube,
-                config.MAX_PLAYLIST_TRACKS,
-            )
+            try:
+                tracks = await self.bot.sp_breaker.call(
+                    self.bot.spotify.resolve,
+                    query,
+                    self.bot.http_session,
+                    self.bot.youtube,
+                    config.MAX_PLAYLIST_TRACKS,
+                )
+            except CircuitBreakerOpen:
+                await interaction.followup.send(
+                    embed=error_embed("Service Busy", t("error.circuit_open", locale)), ephemeral=True
+                )
+                return
             if not tracks:
                 await interaction.followup.send(
                     embed=error_embed("Spotify Error", "Could not resolve Spotify URL."), ephemeral=True
@@ -1402,7 +1416,8 @@ class MusicCog(commands.Cog, name="Music"):
         embed = search_results_embed(query, tracks)
 
         async def on_select(inter: discord.Interaction, track: Track) -> None:
-            await inter.response.defer()
+            if not inter.response.is_done():
+                await inter.response.defer()
             await self.play_track(inter, track)
 
         view = SearchSelectView(self.bot, interaction.guild_id, tracks, on_select)

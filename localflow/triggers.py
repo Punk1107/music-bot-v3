@@ -61,13 +61,14 @@ class LocalEventBus:
 
 # ── 8.6 Pure-Python 5-Field Cron Evaluator & NOAA Solar Hour-Angle Equation ──
 
-def _match_cron_field(field_expr: str, value: int, min_v: int, max_v: int) -> bool:
+def _match_cron_field(field_expr: str, value: int, min_v: int, max_v: int, *, is_dow: bool = False) -> bool:
     for part in field_expr.split(","):
         part = part.strip()
         if part == "*":
             return True
+        has_step = "/" in part
         step = 1
-        if "/" in part:
+        if has_step:
             base, step_str = part.split("/", 1)
             step = max(1, int(step_str))
             part = base
@@ -77,10 +78,19 @@ def _match_cron_field(field_expr: str, value: int, min_v: int, max_v: int) -> bo
         elif "-" in part:
             lo_s, hi_s = part.split("-", 1)
             lo, hi = int(lo_s), int(hi_s)
-            if lo <= value <= hi and (value - lo) % step == 0:
+            if is_dow and hi == 7:
+                if value == 0 or (lo <= value <= 6 and (value - lo) % step == 0):
+                    return True
+            elif lo <= value <= hi and (value - lo) % step == 0:
                 return True
         else:
-            if int(part) == value:
+            start_v = int(part)
+            if is_dow and start_v == 7:
+                start_v = 0
+            if has_step:
+                if value >= start_v and (value - start_v) % step == 0:
+                    return True
+            elif start_v == value:
                 return True
     return False
 
@@ -101,7 +111,7 @@ class CronEvaluator:
             and _match_cron_field(parts[1], t.hour, 0, 23)
             and _match_cron_field(parts[2], t.day, 1, 31)
             and _match_cron_field(parts[3], t.month, 1, 12)
-            and _match_cron_field(parts[4], cron_dow, 0, 6)
+            and _match_cron_field(parts[4], cron_dow, 0, 6, is_dow=True)
         )
 
 
@@ -169,6 +179,11 @@ class TokenBucketLimiter:
 
     def allow(self, key: str, cost: float = 1.0, now: Optional[float] = None) -> bool:
         t = now if now is not None else time.monotonic()
+        if len(self._buckets) > 1024 and key not in self._buckets:
+            # Prune idle buckets that have fully refilled
+            stale = [k for k, (_, lt) in self._buckets.items() if (t - lt) * self.refill_rate >= self.capacity]
+            for sk in stale[:512]:
+                self._buckets.pop(sk, None)
         tokens, last_t = self._buckets.get(key, (self.capacity, t))
         tokens = min(self.capacity, tokens + self.refill_rate * max(0.0, t - last_t))
         if tokens >= cost:
@@ -201,6 +216,10 @@ class CEPWindowAggregator:
         now: Optional[float] = None,
     ) -> dict:
         t = now if now is not None else time.monotonic()
+        if len(self._streams) > 512 and stream_key not in self._streams:
+            empty_keys = [k for k, d in self._streams.items() if not d or (t - d[-1][0]) > max(window_seconds, 600.0)]
+            for ek in empty_keys[:256]:
+                self._streams.pop(ek, None)
         dq = self._streams[stream_key]
 
         if window_mode == "session":

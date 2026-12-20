@@ -83,7 +83,12 @@ class EffectsCog(commands.Cog, name="Effects"):
             )
             return
         player = self.bot.get_player(interaction.guild_id)
-        player.volume = level / 100
+        requested_vol = level / 100.0
+        gov = getattr(self.bot, "governance", None)
+        if gov is not None and hasattr(gov, "get_guild"):
+            requested_vol = gov.get_guild(interaction.guild_id).curfew.clamp_volume(requested_vol)
+        player.volume = requested_vol
+        effective_level = int(round(player.volume * 100))
         guild = interaction.guild
         vc = guild.voice_client if guild else None
         if getattr(player, "dsp", None) and player.dsp.loudness_contour:
@@ -98,7 +103,7 @@ class EffectsCog(commands.Cog, name="Effects"):
         if hasattr(self.bot, "update_clean_board"):
             self.bot.track_task(self.bot.update_clean_board(interaction.guild_id))
         await interaction.followup.send(
-            embed=success_embed("Volume Set", t("volume.set", locale, vol=level)), ephemeral=True
+            embed=success_embed("Volume Set", t("volume.set", locale, vol=effective_level)), ephemeral=True
         )
 
     @app_commands.command(name="effects", description="Toggle one of 18 audio effects")

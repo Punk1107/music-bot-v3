@@ -195,7 +195,9 @@ class IntelligenceHub:
         if not pcm:
             return None
 
-        prof = analyze_pcm_profile(pcm, sample_rate=8000)
+        import asyncio
+        loop = asyncio.get_running_loop()
+        prof = await loop.run_in_executor(None, analyze_pcm_profile, pcm, 8000)
         track.audio_profile = prof
         if prof.bpm and not getattr(track, "detected_bpm", None):
             track.detected_bpm = prof.bpm

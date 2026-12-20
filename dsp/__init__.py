@@ -159,6 +159,7 @@ class DSPState:
         self.phase_clamp_active = False
         self.rumble_filter = False
         self.rumble_cutoff_hz = 25.0
+        self.denoise = None
         self.compare_dry_mode = False
         self.last_wet_rms_db = None
         self.last_dry_rms_db = None
@@ -183,6 +184,7 @@ class DSPState:
             bool(self.sidechain),
             self.loudness_contour,
             self.rumble_filter,
+            bool(self.denoise),
         ])
 
     def needs_realtime_pcm(self) -> bool:
@@ -233,6 +235,8 @@ class DSPState:
             labels.append(f"Phase Guard (ρ={self.last_phase_corr:+.2f})")
         if self.rumble_filter:
             labels.append(f"LR4 Rumble ({self.rumble_cutoff_hz:.0f}Hz)")
+        if self.denoise:
+            labels.append(f"Wiener Denoise ({self.denoise})")
         if self.compare_dry_mode:
             labels.append(f"A/B Compare: DRY ({self.compare_makeup_db:+.1f} dB)")
         return labels
@@ -265,6 +269,7 @@ class DSPState:
             "phase_guard": self.phase_guard,
             "rumble_filter": self.rumble_filter,
             "rumble_cutoff_hz": self.rumble_cutoff_hz,
+            "denoise": self.denoise,
         }
 
     @classmethod
@@ -301,6 +306,8 @@ class DSPState:
         state.phase_guard = bool(data.get("phase_guard", True))
         state.rumble_filter = bool(data.get("rumble_filter", False))
         state.rumble_cutoff_hz = max(15.0, min(40.0, float(data.get("rumble_cutoff_hz", 25.0))))
+        raw_denoise = data.get("denoise")
+        state.denoise = raw_denoise if raw_denoise in ("light", "medium", "strong") else None
         return state
 
 

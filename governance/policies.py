@@ -247,9 +247,18 @@ class WDRRScheduler:
                     self._last_user_id = uid
                     return head_idx
 
-        # Safety fallback for ultra-long (>100 min) tracks
-        self._last_user_id = user_order[0]
-        return user_tracks[user_order[0]][0]
+        # Safety fallback for ultra-long (>100 min) tracks — deduct duration & cap inflated deficits
+        chosen_uid = user_order[0]
+        head_idx = user_tracks[chosen_uid][0]
+        dur = float(getattr(queue[head_idx], "duration", 0) or 180.0)
+        cap = self.default_quantum_sec * 4.0
+        for uid in user_order:
+            if uid == chosen_uid:
+                self._deficits[uid] = max(0.0, min(cap, self._deficits[uid] - dur))
+            else:
+                self._deficits[uid] = min(cap, self._deficits[uid])
+        self._last_user_id = chosen_uid
+        return head_idx
 
     def reset(self) -> None:
         self._deficits.clear()

@@ -586,6 +586,13 @@ class AdminCog(commands.Cog, name="Admin"):
         if action == "add" and channel:
             mz.add_zone(channel.id)
             await gov.record_audit(interaction.guild_id, interaction.user.id, "multizone_add", f"vc:{channel.id}")
+            vc = interaction.guild.voice_client if interaction.guild else None
+            if vc and (vc.is_playing() or vc.is_paused()):
+                from dsp.pcm_engine import PsychoacousticPCMTransformer
+                if not isinstance(getattr(vc, "source", None), PsychoacousticPCMTransformer):
+                    seek_svc = getattr(self.bot, "seek", None)
+                    if seek_svc and hasattr(seek_svc, "hot_reload"):
+                        self.bot.track_task(seek_svc.hot_reload(interaction.guild_id))
         elif action == "remove" and channel:
             mz.remove_zone(channel.id)
         elif action == "clear":
@@ -628,6 +635,14 @@ class AdminCog(commands.Cog, name="Admin"):
         if limit_mb is not None:
             q.monthly_limit_bytes = max(0, int(limit_mb)) * 1024 * 1024
             await gov.record_audit(interaction.guild_id, interaction.user.id, "quota_set", f"mb:{limit_mb}")
+            if q.monthly_limit_bytes > 0:
+                vc = interaction.guild.voice_client if interaction.guild else None
+                if vc and (vc.is_playing() or vc.is_paused()):
+                    from dsp.pcm_engine import PsychoacousticPCMTransformer
+                    if not isinstance(getattr(vc, "source", None), PsychoacousticPCMTransformer):
+                        seek_svc = getattr(self.bot, "seek", None)
+                        if seek_svc and hasattr(seek_svc, "hot_reload"):
+                            self.bot.track_task(seek_svc.hot_reload(interaction.guild_id))
         used_mb = q.used_bytes / (1024 * 1024)
         lim_str = f"{q.monthly_limit_bytes / (1024 * 1024):.0f} MB" if q.monthly_limit_bytes else "Unlimited"
         kbps = q.recommended_opus_kbps()
@@ -756,8 +771,19 @@ class AdminCog(commands.Cog, name="Admin"):
             if not ok or not payload:
                 await interaction.followup.send(embed=error_embed("Rollback Failed", msg), ephemeral=True)
                 return
+            restored_cfg = False
+            sc_dict = payload.get("server_config") if isinstance(payload, dict) else None
+            if isinstance(sc_dict, dict) and sc_dict:
+                from models.server_config import ServerConfig
+                sc_data = dict(sc_dict)
+                sc_data["guild_id"] = interaction.guild_id
+                await self.bot.db.save_server_config(ServerConfig.from_dict(sc_data))
+                restored_cfg = True
             await interaction.followup.send(
-                embed=success_embed("⏪ Point-in-Time Rollback Verified", f"Verified SHA-256 and loaded `{snapshot}`."),
+                embed=success_embed(
+                    "⏪ Point-in-Time Rollback Applied",
+                    f"Verified SHA-256 and restored `{snapshot}` (config applied=`{restored_cfg}`).",
+                ),
                 ephemeral=True,
             )
         else:
@@ -810,10 +836,39 @@ class AdminCog(commands.Cog, name="Admin"):
         if not ok or not data:
             await interaction.followup.send(embed=error_embed("Import Failed", msg), ephemeral=True)
             return
+        applied_cfg = False
+        sc_dict = data.get("server_config") if isinstance(data, dict) else None
+        if isinstance(sc_dict, dict) and sc_dict:
+            from models.server_config import ServerConfig
+            sc_data = dict(sc_dict)
+            sc_data["guild_id"] = interaction.guild_id
+            await self.bot.db.save_server_config(ServerConfig.from_dict(sc_data))
+            applied_cfg = True
+        imported_pls = 0
+        for pl in (data.get("playlists") or []):
+            if not isinstance(pl, dict) or not pl.get("name"):
+                continue
+            from models.track import Track
+            raw_tracks = pl.get("tracks") or []
+            tr_objs = [Track.from_dict(t_d) for t_d in raw_tracks if isinstance(t_d, dict) and t_d.get("url")]
+            try:
+                created = await self.bot.db.create_playlist(
+                    user_id=interaction.user.id,
+                    guild_id=interaction.guild_id,
+                    name=str(pl["name"])[:100],
+                    tracks=tr_objs,
+                    description=str(pl.get("description") or "")[:200],
+                    scope=str(pl.get("scope") or "guild"),
+                    is_public=bool(pl.get("is_public", True)),
+                )
+                if created:
+                    imported_pls += 1
+            except Exception:
+                pass
         await interaction.followup.send(
             embed=success_embed(
                 "✅ .mbotpkg Imported",
-                f"SHA-256 verified! Loaded config & `{len(data.get('playlists', []))}` playlist(s).",
+                f"SHA-256 verified! Applied config=`{applied_cfg}` & imported `{imported_pls}`/{len(data.get('playlists', []))} playlist(s).",
             ),
             ephemeral=True,
         )

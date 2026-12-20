@@ -11,6 +11,8 @@ Provides endpoints for:
 
 from __future__ import annotations
 
+import asyncio
+import hmac
 import json
 import logging
 import math
@@ -45,14 +47,14 @@ class DashboardRouter:
         if not config.API_SECRET:
             return True
 
-        # Header check
+        # Header check (constant-time comparison)
         auth = request.headers.get("Authorization", "")
-        if auth == f"Bearer {config.API_SECRET}":
+        if auth and hmac.compare_digest(auth, f"Bearer {config.API_SECRET}"):
             return True
 
         # Query param check (?token=... or ?secret=...)
         token = request.rel_url.query.get("token") or request.rel_url.query.get("secret")
-        if token == config.API_SECRET:
+        if token and hmac.compare_digest(token, config.API_SECRET):
             return True
 
         return False
@@ -84,8 +86,10 @@ class DashboardRouter:
     # ── Web UI Handlers ───────────────────────────────────────────────────────
 
     async def handle_dashboard_page(self, request: web.Request) -> web.Response:
-        """Serve the self-contained offline Vanilla HTML/CSS/JS dashboard."""
-        html = render_dashboard_html(port=config.WEB_PORT, api_secret=config.API_SECRET)
+        """Serve the self-contained offline Vanilla HTML/CSS/JS dashboard.
+        Never exposes API_SECRET to unauthenticated requests."""
+        page_secret = config.API_SECRET if (config.API_SECRET and self._check_auth(request)) else ""
+        html = render_dashboard_html(port=config.WEB_PORT, api_secret=page_secret)
         return web.Response(text=html, content_type="text/html")
 
     async def handle_ws(self, request: web.Request) -> web.WebSocketResponse:
@@ -433,7 +437,7 @@ class DashboardRouter:
         if not filename or not buf:
             return web.json_response({"success": False, "error": "missing_filename_or_data"}, status=400)
 
-        res = hub.library.save_uploaded_bytes(filename, bytes(buf))
+        res = await asyncio.to_thread(hub.library.save_uploaded_bytes, filename, bytes(buf))
         status = 200 if res.get("success") else 400
         return web.json_response(res, status=status)
 
@@ -463,7 +467,12 @@ class DashboardRouter:
         elif action == "skip":
             res = await self.service.skip(gid)
         elif action == "volume":
-            vol = float(body.get("volume", 100))
+            try:
+                vol = float(body.get("volume", 100))
+                if math.isnan(vol) or math.isinf(vol):
+                    raise ValueError("Volume must be finite")
+            except (ValueError, TypeError):
+                return web.json_response({"success": False, "error": "invalid_volume"}, status=400)
             res = await self.service.set_volume(gid, vol)
         elif action == "play":
             q = str(body.get("query") or "").strip()
@@ -555,8 +564,12 @@ class DashboardRouter:
             return web.json_response({"success": False, "error": "flow_not_found"}, status=404)
         raw_body = await request.read()
         sig = request.headers.get("X-LocalFlow-Signature", "") or request.headers.get("X-Hub-Signature-256", "")
-        if bp.webhook_secret and not verify_hmac_webhook(bp.webhook_secret, raw_body, sig):
-            return web.json_response({"success": False, "error": "invalid_hmac_signature"}, status=401)
+        if bp.webhook_secret:
+            if not verify_hmac_webhook(bp.webhook_secret, raw_body, sig):
+                return web.json_response({"success": False, "error": "invalid_hmac_signature"}, status=401)
+        else:
+            # Require Bearer/API_SECRET authentication when workflow has no per-flow HMAC secret
+            self._require_auth(request)
         try:
             payload = json.loads(raw_body.decode("utf-8")) if raw_body else {}
         except Exception:
