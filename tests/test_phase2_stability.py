@@ -4637,5 +4637,74 @@ class TestPhase5ServerAutomationAndGovernance:
         scm = StageChannelManager(topic_cooldown_sec=15.0)
         assert scm._last_topic_update == float("-inf")
 
+    @pytest.mark.asyncio
+    async def test_round7_full_codebase_bugfix_regressions(self, tmp_path):
+        """Regression suite for Round 7 full-codebase bug fixes (15 fixes)."""
+        import struct
+        from core.math_optimization import knapsack_time_budget_pack
+        from core.self_test import _check_voice_latency
+        from dsp import DSPState
+        from dsp.pcm_engine import PsychoacousticPCMTransformer
+        from localflow import LocalFlowHub, WorkflowBlueprint
+        from localflow.engine import topological_sort_kahn
+        from localflow.models import FlowEdge, FlowNode
+        from localflow.nodes import execute_node
+
+        # 1. knapsack_time_budget_pack never exceeds budget_seconds (ceil discretization)
+        tracks_k = [(f"t{i}", 7, 10.0) for i in range(15)]
+        chosen, total_dur, _ = knapsack_time_budget_pack(tracks_k, budget_seconds=60, step_seconds=5)
+        assert total_dur <= 60 and len(chosen) > 0
+
+        # 2. _check_voice_latency handles NaN latency gracefully
+        nan_bot = MagicMock()
+        nan_bot.latency = float("nan")
+        res = await _check_voice_latency(nan_bot)
+        assert res.ok is True and "nan" not in res.detail.lower()
+
+        # 3. PsychoacousticPCMTransformer does NOT spike RMS when volume drops to 0 (mute)
+        dsp = DSPState()
+        pcm_loud = struct.pack("<" + "h" * 1920, *([8000] * 1920))
+        pcm_mute = b"\x00" * 3840
+        src = MagicMock(spec=discord.AudioSource)
+        src.is_opus.return_value = False
+        src.volume = 1.0
+        src.read.return_value = pcm_loud
+        xform = PsychoacousticPCMTransformer(src, dsp)
+        for _ in range(10):
+            xform.read()
+        wet_before = dsp.last_wet_rms_db
+        assert wet_before is not None and wet_before < 0.0
+        src.volume = 0.0
+        src.read.return_value = pcm_mute
+        for _ in range(10):
+            xform.read()
+        assert dsp.last_wet_rms_db == wet_before  # Must NOT spike to +41 dBFS
+
+        # 4. LocalFlow Kahn rejects duplicate node IDs even with hidden cycle
+        dup_bp = WorkflowBlueprint(
+            flow_id="dup_cycle",
+            guild_id=1,
+            name="DupCycle",
+            nodes=[
+                FlowNode("a", "Trigger", "A1"),
+                FlowNode("a", "Trigger", "A2"),
+                FlowNode("b", "IF", "B"),
+                FlowNode("c", "IF", "C"),
+            ],
+            edges=[FlowEdge("a", "b"), FlowEdge("b", "c"), FlowEdge("c", "b")],
+        )
+        with pytest.raises(ValueError, match="duplicate node IDs"):
+            topological_sort_kahn(dup_bp)
+
+        # 5. LocalFlow dry_run does NOT mutate live TokenBucket, CEPWindow, or IdempotencyGuard
+        hub = LocalFlowHub(data_dir=tmp_path / "lf7")
+        out_tb, pin_tb = await execute_node("TokenBucket", {"key": "k1", "cost": 1.0}, {}, {}, hub=hub, guild_id=1, dry_run=True)
+        assert pin_tb == "true" and out_tb.get("simulated") is True and "k1" not in hub.rate_limiter._buckets
+        out_cep, _ = await execute_node("CEPWindow", {"stream_key": "s1", "threshold": 2}, {"v": 1}, {}, hub=hub, guild_id=1, dry_run=True)
+        assert out_cep.get("simulated") is True and "s1" not in hub.cep._streams
+        out_id, pin_id = await execute_node("IdempotencyGuard", {"event_key": "ev1"}, {}, {"meta": {"flow_id": "f1"}}, hub=hub, guild_id=1, dry_run=True)
+        assert pin_id == "true" and out_id.get("simulated") is True and len(hub.idempotency._seen) == 0
+
+
 
 

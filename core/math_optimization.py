@@ -296,7 +296,7 @@ def knapsack_time_budget_pack(
     """
     step = max(1, int(step_seconds))
     cap = max(0, int(budget_seconds) // step)
-    items = [(obj, max(1, int(round(dur / step))), int(dur), float(val)) for obj, dur, val in tracks if dur > 0 and dur <= budget_seconds]
+    items = [(obj, max(1, int(math.ceil(dur / step))), int(dur), float(val)) for obj, dur, val in tracks if dur > 0 and dur <= budget_seconds]
     n = len(items)
     if n == 0 or cap == 0:
         return ([], 0, 0.0)

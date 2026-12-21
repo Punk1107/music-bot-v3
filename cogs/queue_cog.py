@@ -566,6 +566,18 @@ class QueueCog(commands.Cog, name="Queue"):
     async def loop(self, interaction: discord.Interaction) -> None:
         await interaction.response.defer(ephemeral=True)
         locale = await get_locale(interaction.guild_id, self.bot.db)
+        if not await self._check_dj(interaction):
+            return
+        if isinstance(interaction.user, discord.Member) and not interaction.user.guild_permissions.administrator:
+            vc = interaction.guild.voice_client if interaction.guild else None
+            if vc and vc.channel:
+                user_voice = getattr(interaction.user, "voice", None)
+                if not user_voice or user_voice.channel != vc.channel:
+                    await interaction.followup.send(
+                        embed=error_embed(t("title.wrong_channel", locale), t("error.wrong_channel", locale, channel=getattr(vc.channel, "name", "voice"))),
+                        ephemeral=True,
+                    )
+                    return
         player        = self.bot.get_player(interaction.guild_id)
         player.loop_mode = player.loop_mode.next()
         if hasattr(self.bot, "update_clean_board"):

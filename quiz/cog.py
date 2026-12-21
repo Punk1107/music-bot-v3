@@ -446,6 +446,44 @@ class QuizCog(commands.Cog, name="Quiz"):
 
     # ── Gen 6.0 Feature 3.1: "Pass the Aux" Party Turn Rotation ──────────────
 
+    async def _check_party_permissions(
+        self,
+        interaction: discord.Interaction,
+        *,
+        allow_aux_holder: bool = False,
+        aux_holder_id: Optional[int] = None,
+    ) -> bool:
+        """Require caller in bot's voice channel and either DJ/Admin or current Aux holder."""
+        member = interaction.user
+        if not isinstance(member, discord.Member):
+            return True
+        if member.guild_permissions.administrator:
+            return True
+        vc = interaction.guild.voice_client if interaction.guild else None
+        if vc and vc.channel:
+            user_voice = getattr(member, "voice", None)
+            if not user_voice or user_voice.channel != vc.channel:
+                await interaction.followup.send(
+                    embed=error_embed("Wrong Channel", f"Join **{getattr(vc.channel, 'name', 'voice')}** first."),
+                    ephemeral=True,
+                )
+                return False
+        if allow_aux_holder and aux_holder_id is not None and member.id == aux_holder_id:
+            return True
+        if hasattr(self.bot, "db") and self.bot.db and interaction.guild_id:
+            try:
+                cfg = await self.bot.db.get_server_config(interaction.guild_id)
+                if getattr(cfg, "dj_role_id", None):
+                    if not any(r.id == cfg.dj_role_id for r in member.roles):
+                        await interaction.followup.send(
+                            embed=error_embed("DJ Required", "DJ role or Administrator permission required."),
+                            ephemeral=True,
+                        )
+                        return False
+            except Exception:
+                pass
+        return True
+
     @quiz_group.command(name="aux", description="3.1 Pass the Aux circular party turn rotation FSM")
     @app_commands.choices(action=[
         app_commands.Choice(name="▶️ Start Aux Rotation", value="start"),
@@ -460,6 +498,13 @@ class QuizCog(commands.Cog, name="Quiz"):
             await interaction.followup.send(embed=error_embed("Unavailable", "PartyHub not initialized."), ephemeral=True)
             return
         pst = party.get_guild(interaction.guild_id)
+        if action in ("start", "pass", "stop"):
+            if not await self._check_party_permissions(
+                interaction,
+                allow_aux_holder=(action == "pass"),
+                aux_holder_id=pst.aux.current_holder(),
+            ):
+                return
         if action == "start":
             vc = interaction.guild.voice_client if interaction.guild else None
             member = interaction.user
@@ -632,6 +677,8 @@ class QuizCog(commands.Cog, name="Quiz"):
     async def quiz_mysterydj(self, interaction: discord.Interaction, enabled: Optional[bool] = None) -> None:
         await interaction.response.defer()
         if not interaction.guild_id:
+            return
+        if not await self._check_party_permissions(interaction):
             return
         player = self.bot.get_player(interaction.guild_id)
         player.mystery_dj = (not player.mystery_dj) if enabled is None else enabled

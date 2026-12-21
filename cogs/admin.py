@@ -570,6 +570,10 @@ class AdminCog(commands.Cog, name="Admin"):
             ch_id = vc.channel.id if (vc and vc.channel) else (player.last_channel_id or 0)
             if restored and ch_id and hasattr(self.bot, "db") and hasattr(self.bot.db, "save_queue"):
                 self.bot.track_task(self.bot.db.save_queue(interaction.guild_id, ch_id, player.queue))
+            if restored and vc and vc.is_connected() and not vc.is_playing() and not vc.is_paused() and len(player) > 0:
+                music_cog = self.bot.cogs.get("Music")
+                if music_cog and hasattr(music_cog, "_play_next"):
+                    self.bot.track_task(music_cog._play_next(interaction.guild_id))
             if hasattr(self.bot, "update_clean_board"):
                 self.bot.track_task(self.bot.update_clean_board(interaction.guild_id))
             await gov.record_audit(
