@@ -662,6 +662,9 @@ class SearchSelectView(discord.ui.View):
     async def on_timeout(self) -> None:
         for item in self.children:
             item.disabled = True
+        self.tracks = []
+        self._cb = None
+        self.bot = None  # type: ignore[assignment]
 
 
 # ─────────────────────────── Favorites Pagination View ───────────────────────
@@ -1487,7 +1490,14 @@ class CleanBoardControlView(discord.ui.View):
             except Exception:
                 pass
         embed = request_channel_board_embed(player, locale=locale)
+        old_bv = getattr(player, "_board_view", None)
+        if old_bv is not None and old_bv is not self and hasattr(old_bv, "stop"):
+            try:
+                old_bv.stop()
+            except Exception:
+                pass
         fresh_view = CleanBoardControlView(self.bot, gid, paused=paused_override)
+        player._board_view = fresh_view
         if not interaction.response.is_done():
             await interaction.response.edit_message(embed=embed, view=fresh_view)
         else:

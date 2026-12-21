@@ -227,7 +227,12 @@
     }
 
     _loop() {
+      this._rafId = null;
       const tick = () => {
+        if (document.hidden) {
+          this._rafId = null;
+          return;
+        }
         this.time += 0.016;
         this.energy += (this.targetEnergy - this.energy) * 0.12;
         if (this.gl && this.program) {
@@ -248,9 +253,14 @@
           ctx.arc(w / 2, h / 2, 24 + this.energy * 36, 0, Math.PI * 2);
           ctx.stroke();
         }
-        requestAnimationFrame(tick);
+        this._rafId = requestAnimationFrame(tick);
       };
-      requestAnimationFrame(tick);
+      document.addEventListener('visibilitychange', () => {
+        if (!document.hidden && !this._rafId) {
+          this._rafId = requestAnimationFrame(tick);
+        }
+      });
+      this._rafId = requestAnimationFrame(tick);
     }
   }
 

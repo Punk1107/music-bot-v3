@@ -26,6 +26,7 @@ import logging
 import struct
 import time
 import zlib
+from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from typing import Optional
 
@@ -35,10 +36,12 @@ import config
 
 logger = logging.getLogger(__name__)
 
-# ── In-memory cache: url → (rgb_tuple, timestamp) ────────────────────────────
-_COLOR_CACHE: dict[str, tuple[tuple[int, int, int], float]] = {}
-_CACHE_TTL    = 3600.0   # 1 hour
-_CACHE_MAX    = 1024
+# ── In-memory LRU cache: url → (rgb_tuple_or_None, timestamp) ────────────────
+_COLOR_CACHE: OrderedDict[str, tuple[Optional[tuple[int, int, int]], float]] = OrderedDict()
+_CACHE_TTL          = 3600.0   # 1 hour
+_NEGATIVE_CACHE_TTL = 300.0    # 5 min for failed thumbnails
+_CACHE_MAX          = 1024
+_INFLIGHT_COLORS: dict[str, asyncio.Future[Optional[tuple[int, int, int]]]] = {}
 
 # ── Cache metrics ─────────────────────────────────────────────────────────────
 _cache_hits:      int = 0
@@ -151,7 +154,7 @@ def _sample_png(data: bytes, samples: int = 400) -> tuple[int, int, int]:
 
             if chunk_type == b'IDAT':
                 try:
-                    raw = zlib.decompress(chunk_data)
+                    raw = zlib.decompressobj().decompress(chunk_data, 512 * 1024)
                     step = max(1, len(raw) // (samples * 4))
                     for i in range(0, len(raw) - 3, step * 4):
                         r, g, b = raw[i], raw[i + 1], raw[i + 2]
@@ -219,21 +222,45 @@ async def get_dominant_color(
     now = time.monotonic()
     cache_lock = _get_cache_lock()
 
-    # Cache hit
+    # Cache hit & in-flight coalescing
+    inflight_fut: Optional[asyncio.Future[Optional[tuple[int, int, int]]]] = None
+    is_owner = False
     async with cache_lock:
         if url in _COLOR_CACHE:
-            color, ts = _COLOR_CACHE[url]
-            if now - ts < _CACHE_TTL:
+            color_opt, ts = _COLOR_CACHE[url]
+            ttl = _CACHE_TTL if color_opt is not None else _NEGATIVE_CACHE_TTL
+            if now - ts < ttl:
+                _COLOR_CACHE.move_to_end(url)
                 _cache_hits += 1
-                return (color[0] << 16) | (color[1] << 8) | color[2]
+                if color_opt is None:
+                    return fallback
+                return (color_opt[0] << 16) | (color_opt[1] << 8) | color_opt[2]
             del _COLOR_CACHE[url]
             _cache_evictions += 1
             logger.debug("Color cache TTL eviction for url=%s…", url[:40])
 
-        _cache_misses += 1
+        existing = _INFLIGHT_COLORS.get(url)
+        if existing is not None and not existing.done():
+            inflight_fut = existing
+        else:
+            _cache_misses += 1
+            loop = asyncio.get_running_loop()
+            inflight_fut = loop.create_future()
+            _INFLIGHT_COLORS[url] = inflight_fut
+            is_owner = True
 
-    async with _get_sem():
+    if not is_owner and inflight_fut is not None:
         try:
+            shared_color = await asyncio.shield(inflight_fut)
+            if shared_color is None:
+                return fallback
+            return (shared_color[0] << 16) | (shared_color[1] << 8) | shared_color[2]
+        except Exception:
+            return fallback
+
+    resolved_color: Optional[tuple[int, int, int]] = None
+    try:
+        async with _get_sem():
             # Check pre-fetched media cache first to avoid redundant network download
             raw: Optional[bytes] = None
             content_type = "image/jpeg"
@@ -260,32 +287,41 @@ async def get_dominant_color(
                         headers={"User-Agent": "MusicBotV3/1.0"},
                     ) as resp:
                         if not resp.ok:
-                            return fallback
-                        content_type = resp.headers.get("Content-Type", "image/jpeg")
-                        raw = await resp.content.read(5 * 1024 * 1024)
+                            resolved_color = None
+                        else:
+                            content_type = resp.headers.get("Content-Type", "image/jpeg")
+                            raw = await resp.content.read(5 * 1024 * 1024)
                 finally:
                     if close_session and session:
                         await session.close()
 
-            # Dispatch CPU work to dedicated bounded executor (Perf-1)
-            loop = asyncio.get_running_loop()
-            color = await loop.run_in_executor(
-                _COLOR_EXECUTOR, _extract_dominant_color, raw, content_type
-            )
+            if raw is not None:
+                # Dispatch CPU work to dedicated bounded executor (Perf-1)
+                loop = asyncio.get_running_loop()
+                resolved_color = await loop.run_in_executor(
+                    _COLOR_EXECUTOR, _extract_dominant_color, raw, content_type
+                )
 
-            # Store in cache safely under lock
-            async with cache_lock:
-                _COLOR_CACHE[url] = (color, time.monotonic())
-                if len(_COLOR_CACHE) > _CACHE_MAX:
-                    oldest = min(_COLOR_CACHE, key=lambda k: _COLOR_CACHE[k][1])
-                    _COLOR_CACHE.pop(oldest, None)
-                    _cache_evictions += 1
+        # Store in LRU cache safely under lock (including negative cache on failure)
+        async with cache_lock:
+            _COLOR_CACHE[url] = (resolved_color, time.monotonic())
+            _COLOR_CACHE.move_to_end(url)
+            while len(_COLOR_CACHE) > _CACHE_MAX:
+                _COLOR_CACHE.popitem(last=False)
+                _cache_evictions += 1
 
-            return (color[0] << 16) | (color[1] << 8) | color[2]
-
-        except Exception as exc:
-            logger.debug("Color extraction failed for '%s': %s", url[:60] if url else "", exc)
+        if resolved_color is None:
             return fallback
+        return (resolved_color[0] << 16) | (resolved_color[1] << 8) | resolved_color[2]
+
+    except Exception as exc:
+        logger.debug("Color extraction failed for '%s': %s", url[:60] if url else "", exc)
+        return fallback
+    finally:
+        if inflight_fut is not None and not inflight_fut.done():
+            inflight_fut.set_result(resolved_color)
+        if _INFLIGHT_COLORS.get(url) is inflight_fut:
+            _INFLIGHT_COLORS.pop(url, None)
 
 
 def color_cache_stats() -> dict:

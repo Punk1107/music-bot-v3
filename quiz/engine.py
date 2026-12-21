@@ -18,11 +18,16 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+_CLEAN_PAREN_RE = re.compile(r"\(.*?(?:official|video|audio|lyrics|mv|hd|4k|feat).*?\)", re.IGNORECASE)
+_CLEAN_BRACKET_RE = re.compile(r"\[.*?(?:official|video|audio|lyrics|mv|hd|4k|feat).*?\]", re.IGNORECASE)
+_CLEAN_WS_RE = re.compile(r"\s+")
+
+
 def clean_song_title(title: str) -> str:
     """Strip common metadata tags like '(Official Video)', '[MV]', etc."""
-    cleaned = re.sub(r"\(.*?(?:official|video|audio|lyrics|mv|hd|4k|feat).*?\)", "", title, flags=re.IGNORECASE)
-    cleaned = re.sub(r"\[.*?(?:official|video|audio|lyrics|mv|hd|4k|feat).*?\]", "", cleaned, flags=re.IGNORECASE)
-    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    cleaned = _CLEAN_PAREN_RE.sub("", title)
+    cleaned = _CLEAN_BRACKET_RE.sub("", cleaned)
+    cleaned = _CLEAN_WS_RE.sub(" ", cleaned).strip()
     return cleaned or title
 
 

@@ -3,8 +3,11 @@
 
 from __future__ import annotations
 
+import asyncio
+from collections import OrderedDict
 from dataclasses import dataclass
 import logging
+import time
 from typing import Optional, Union
 import xml.etree.ElementTree as ET
 
@@ -14,6 +17,9 @@ logger = logging.getLogger(__name__)
 
 # Standard namespaces used in podcast RSS feeds
 _ITUNES_NS = "{http://www.itunes.com/dtds/podcast-1.0.dtd}"
+_PODCAST_CACHE: OrderedDict[str, tuple[PodcastShow, float]] = OrderedDict()
+_PODCAST_CACHE_TTL = 300.0
+_PODCAST_CACHE_MAX = 32
 
 
 @dataclass
@@ -140,7 +146,16 @@ def parse_podcast_xml(xml_content: Union[str, bytes]) -> Optional[PodcastShow]:
 async def fetch_and_parse_podcast(
     session: aiohttp.ClientSession, url: str
 ) -> Optional[PodcastShow]:
-    """Fetch RSS XML from URL and parse into a PodcastShow instance."""
+    """Fetch RSS XML from URL and parse into a PodcastShow instance with bounded read & 5m LRU cache."""
+    now = time.monotonic()
+    cached = _PODCAST_CACHE.get(url)
+    if cached is not None:
+        show_cached, ts = cached
+        if now - ts < _PODCAST_CACHE_TTL:
+            _PODCAST_CACHE.move_to_end(url)
+            return show_cached
+        _PODCAST_CACHE.pop(url, None)
+
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) MusicBot/5.0 PodcastParser",
         "Accept": "application/rss+xml, application/xml, text/xml, */*",
@@ -155,11 +170,20 @@ async def fetch_and_parse_podcast(
             if resp.content_length and resp.content_length > MAX_FEED_BYTES:
                 logger.warning("Podcast feed %s exceeds size limit (%d bytes)", url, resp.content_length)
                 return None
-            xml_bytes = await resp.read()
+            content = getattr(resp, "content", None)
+            if content is not None and hasattr(content, "read"):
+                xml_bytes = await content.read(MAX_FEED_BYTES + 1)
+            else:
+                xml_bytes = await resp.read()
             if len(xml_bytes) > MAX_FEED_BYTES:
                 logger.warning("Podcast feed %s body exceeded size limit (%d bytes)", url, len(xml_bytes))
                 return None
-            return parse_podcast_xml(xml_bytes)
+            show = await asyncio.to_thread(parse_podcast_xml, xml_bytes)
+            if show is not None:
+                if len(_PODCAST_CACHE) >= _PODCAST_CACHE_MAX:
+                    _PODCAST_CACHE.popitem(last=False)
+                _PODCAST_CACHE[url] = (show, time.monotonic())
+            return show
     except Exception as exc:
         logger.error("Podcast fetch exception for %s: %s", url, exc)
         return None

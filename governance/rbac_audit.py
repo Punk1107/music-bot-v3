@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import IntFlag
@@ -132,8 +133,8 @@ class MerkleAuditLog:
     """Append-only in-memory + DB-backed tamper-evident security audit log."""
 
     def __init__(self, max_memory: int = 500) -> None:
-        self.max_memory = max_memory
-        self._records: list[AuditRecord] = []
+        self.max_memory = max(1, int(max_memory))
+        self._records: deque[AuditRecord] = deque(maxlen=self.max_memory)
         self._next_seq: int = 1
 
     @property
@@ -170,12 +171,13 @@ class MerkleAuditLog:
         )
         self._next_seq += 1
         self._records.append(rec)
-        if len(self._records) > self.max_memory:
-            self._records = self._records[-self.max_memory :]
         return rec
 
     def recent(self, limit: int = 10) -> list[AuditRecord]:
-        return list(reversed(self._records[-limit:]))
+        if limit <= 0:
+            return []
+        recs = list(self._records)
+        return list(reversed(recs[-limit:]))
 
     @staticmethod
     def verify_records(records: Sequence[AuditRecord]) -> tuple[bool, Optional[int]]:
@@ -198,7 +200,7 @@ class MerkleAuditLog:
         return True, None
 
     def verify_chain(self) -> tuple[bool, Optional[int]]:
-        return self.verify_records(self._records)
+        return self.verify_records(tuple(self._records))
 
 
 __all__ = [

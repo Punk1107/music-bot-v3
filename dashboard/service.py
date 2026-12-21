@@ -37,6 +37,11 @@ class DashboardService:
         # Gen 6.0 Feature 5.8: Per-guild Catmull-Rom Spline Automation Curves
         from dashboard.audio_visuals import GuildAutomationCurves
         self._automation: dict[int, GuildAutomationCurves] = {}
+        self._lyrics_service: Optional[Any] = None
+
+    def remove_guild(self, guild_id: int) -> None:
+        """Drop per-guild dashboard automation state when the bot leaves a server."""
+        self._automation.pop(guild_id, None)
 
     def get_automation_store(self, guild_id: int):
         from dashboard.audio_visuals import GuildAutomationCurves
@@ -138,7 +143,13 @@ class DashboardService:
             }
 
         queue_items = []
+        raw_speed = getattr(player, "playback_speed", 1.0)
+        speed = float(raw_speed) if isinstance(raw_speed, (int, float)) and raw_speed > 0.001 else 1.0
+        use_speed = abs(speed - 1.0) > 0.001
+        running_eta = int(player.remaining_seconds / speed) if use_speed else int(player.remaining_seconds)
+        total_dur = player.remaining_seconds if (player.now_playing and player.now_playing.duration) else 0
         for i, track in enumerate(player.queue):
+            t_dur = track.duration or 0
             queue_items.append(
                 {
                     "index": i,
@@ -152,13 +163,12 @@ class DashboardService:
                         if is_mystery
                         else (track.requested_by_name or (f"User#{track.requested_by_id}" if track.requested_by_id else None))
                     ),
-                    "eta_seconds": player.eta_seconds(i + 1),
+                    "eta_seconds": max(0, running_eta),
                 }
             )
-
-        total_dur = sum(t.duration for t in player.queue if t.duration)
-        if player.now_playing and player.now_playing.duration:
-            total_dur += player.remaining_seconds
+            running_eta += int(t_dur / speed) if use_speed else int(t_dur)
+            if t_dur:
+                total_dur += t_dur
 
         active_effects_set = {e.value for e in player.effects} if hasattr(player, "effects") else set()
         all_effects_info = []
@@ -914,9 +924,10 @@ class DashboardService:
                 "title": track.title,
             }
         try:
-            from lyrics.service import LyricsService
-            lyrics_svc = LyricsService()
-            result = await lyrics_svc.get_lyrics(track.url, self.bot.http_session)
+            if self._lyrics_service is None:
+                from lyrics.service import LyricsService
+                self._lyrics_service = LyricsService()
+            result = await self._lyrics_service.get_lyrics(track.url, self.bot.http_session)
             if not result:
                 return {
                     "success": False,

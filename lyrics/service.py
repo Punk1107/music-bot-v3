@@ -124,7 +124,8 @@ async def _fetch_subtitle_text(url: str, session: Optional["aiohttp.ClientSessio
                     if resp.status != 200:
                         logger.warning("Subtitle fetch returned HTTP %d for %s", resp.status, url[:80])
                         return None
-                    return await resp.text(encoding="utf-8", errors="replace")
+                    raw_bytes = await resp.content.read(1_048_576)
+                    return raw_bytes.decode("utf-8", errors="replace")
     except Exception as exc:
         logger.warning("Subtitle download failed: %s", exc)
         return None
@@ -162,10 +163,13 @@ class LyricsService:
             lines, is_auto = result
     """
 
-    def __init__(self, cache_ttl: float = 900.0, max_cache: int = 50) -> None:
-        self._cache: dict[str, tuple[list[LyricLine], bool, float]] = {}
+    def __init__(self, cache_ttl: float = 900.0, max_cache: int = 50, negative_ttl: float = 300.0) -> None:
+        from collections import OrderedDict
+        self._cache: OrderedDict[str, tuple[Optional[list[LyricLine]], bool, float]] = OrderedDict()
         self._cache_ttl: float = cache_ttl
+        self._negative_ttl: float = negative_ttl
         self._max_cache: int = max_cache
+        self._inflight: dict[str, asyncio.Future[Optional[tuple[list[LyricLine], bool]]]] = {}
 
     async def get_lyrics(
         self,
@@ -173,74 +177,102 @@ class LyricsService:
         session:   "aiohttp.ClientSession",
     ) -> Optional[tuple[list[LyricLine], bool]]:
         """
-        Resolve subtitles for a YouTube video URL.
-
-        Returns:
-            (lines, is_auto_caption) on success.
-            None if no subtitles are available or fetching fails.
+        Resolve subtitles for a YouTube video URL with true LRU, negative caching,
+        and in-flight request deduplication.
         """
         now = time.monotonic()
         if video_url in self._cache:
             lines, is_auto, ts = self._cache[video_url]
-            if now - ts < self._cache_ttl:
-                logger.debug("Lyrics cache HIT for %s", video_url[:80])
-                return lines, is_auto
+            ttl = self._cache_ttl if lines is not None else self._negative_ttl
+            if now - ts < ttl:
+                self._cache.move_to_end(video_url)
+                logger.debug("Lyrics cache HIT for %s (negative=%s)", video_url[:80], lines is None)
+                return (lines, is_auto) if lines is not None else None
+            self._cache.pop(video_url, None)
+
+        existing = self._inflight.get(video_url)
+        if existing is not None and not existing.done():
+            try:
+                return await asyncio.shield(existing)
+            except Exception:
+                return None
 
         loop = asyncio.get_running_loop()
+        fut: asyncio.Future[Optional[tuple[list[LyricLine], bool]]] = loop.create_future()
+        self._inflight[video_url] = fut
 
-        # Step 1: extract subtitle metadata (blocking yt-dlp in thread)
-        logger.debug("Fetching subtitle metadata for %s", video_url[:80])
-        try:
-            meta = await asyncio.wait_for(
-                loop.run_in_executor(None, _extract_subtitle_metadata, video_url),
-                timeout=20.0,
-            )
-        except (asyncio.TimeoutError, Exception) as exc:
-            logger.warning("Subtitle metadata extraction timed out or failed for %s: %s", video_url[:80], exc)
-            return None
-
-        if not meta:
-            return None
-
-        subs_dict  = meta.get("subtitles") or {}
-        auto_dict  = meta.get("automatic_captions") or {}
-
-        if not subs_dict and not auto_dict:
-            logger.info("No subtitles available for %s", video_url[:80])
-            return None
-
-        # Step 2: pick the best subtitle URL
-        sub_url, is_auto = _pick_subtitle_url(subs_dict, auto_dict)
-        if not sub_url:
-            return None
-
-        logger.debug("Downloading subtitle from %s (auto=%s)", sub_url[:80], is_auto)
-
-        # Step 3: download subtitle file content
-        raw = await _fetch_subtitle_text(sub_url, session)
-        if not raw:
-            return None
-
-        # Step 4: parse based on format (strip UTF-8 BOM before checking header)
-        raw_lower = raw.lstrip("\ufeff \t\r\n").lower()
-        if raw_lower.startswith("webvtt"):
-            lines = parse_vtt(raw)
-        else:
-            # Try SRT fallback
-            lines = parse_srt(raw)
-
-        if not lines:
-            logger.info("Subtitle parsed but produced 0 lines for %s", video_url[:80])
-            return None
-
-        # Cache result
-        if len(self._cache) >= self._max_cache:
-            expired = [k for k, (_, _, ts) in self._cache.items() if now - ts >= self._cache_ttl]
-            for k in expired:
-                self._cache.pop(k, None)
+        def _store_cache(val_lines: Optional[list[LyricLine]], auto_flag: bool) -> None:
             if len(self._cache) >= self._max_cache:
-                self._cache.pop(next(iter(self._cache)), None)
+                self._cache.popitem(last=False)
+            self._cache[video_url] = (val_lines, auto_flag, time.monotonic())
 
-        self._cache[video_url] = (lines, is_auto, now)
-        logger.info("Parsed %d lyric lines for %s (auto=%s)", len(lines), video_url[:80], is_auto)
-        return lines, is_auto
+        try:
+            # Step 1: extract subtitle metadata (blocking yt-dlp in thread)
+            logger.debug("Fetching subtitle metadata for %s", video_url[:80])
+            try:
+                meta = await asyncio.wait_for(
+                    loop.run_in_executor(None, _extract_subtitle_metadata, video_url),
+                    timeout=20.0,
+                )
+            except (asyncio.TimeoutError, Exception) as exc:
+                logger.warning("Subtitle metadata extraction timed out or failed for %s: %s", video_url[:80], exc)
+                if not fut.done():
+                    fut.set_result(None)
+                return None
+
+            if not meta:
+                _store_cache(None, False)
+                if not fut.done():
+                    fut.set_result(None)
+                return None
+
+            subs_dict  = meta.get("subtitles") or {}
+            auto_dict  = meta.get("automatic_captions") or {}
+
+            if not subs_dict and not auto_dict:
+                logger.info("No subtitles available for %s", video_url[:80])
+                _store_cache(None, False)
+                if not fut.done():
+                    fut.set_result(None)
+                return None
+
+            # Step 2: pick the best subtitle URL
+            sub_url, is_auto = _pick_subtitle_url(subs_dict, auto_dict)
+            if not sub_url:
+                _store_cache(None, False)
+                if not fut.done():
+                    fut.set_result(None)
+                return None
+
+            logger.debug("Downloading subtitle from %s (auto=%s)", sub_url[:80], is_auto)
+
+            # Step 3: download subtitle file content
+            raw = await _fetch_subtitle_text(sub_url, session)
+            if not raw:
+                if not fut.done():
+                    fut.set_result(None)
+                return None
+
+            # Step 4: parse based on format (strip UTF-8 BOM before checking header)
+            raw_lower = raw.lstrip("\ufeff \t\r\n").lower()
+            if raw_lower.startswith("webvtt"):
+                lines = parse_vtt(raw)
+            else:
+                lines = parse_srt(raw)
+
+            if not lines:
+                logger.info("Subtitle parsed but produced 0 lines for %s", video_url[:80])
+                _store_cache(None, is_auto)
+                if not fut.done():
+                    fut.set_result(None)
+                return None
+
+            _store_cache(lines, is_auto)
+            logger.info("Parsed %d lyric lines for %s (auto=%s)", len(lines), video_url[:80], is_auto)
+            res = (lines, is_auto)
+            if not fut.done():
+                fut.set_result(res)
+            return res
+        finally:
+            if self._inflight.get(video_url) is fut:
+                self._inflight.pop(video_url, None)

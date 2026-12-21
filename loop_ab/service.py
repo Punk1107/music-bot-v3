@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from typing import TYPE_CHECKING, Optional, Tuple
 
 if TYPE_CHECKING:
@@ -113,7 +114,7 @@ class LoopABService:
                 speed = player.playback_speed if player.playback_speed > 0 else 1.0
                 target_playback_secs = segment_duration / speed
 
-                # Count down only while actually playing (hold while paused)
+                # Count down only while actually playing (hold while paused), using real monotonic delta
                 elapsed_played = 0.0
                 aborted = False
                 while elapsed_played < target_playback_secs:
@@ -129,9 +130,10 @@ class LoopABService:
                         break
 
                     if vc.is_playing():
+                        t0 = time.monotonic()
                         tick = min(0.25, target_playback_secs - elapsed_played)
                         await asyncio.sleep(tick)
-                        elapsed_played += tick
+                        elapsed_played += max(0.0, time.monotonic() - t0)
                     else:
                         await asyncio.sleep(0.25)
 

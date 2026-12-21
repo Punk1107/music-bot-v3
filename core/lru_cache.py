@@ -73,7 +73,8 @@ class LRUCache(Generic[V]):
     async def get(self, key: str) -> Optional[V]:
         """Return cached value or None (expired/missing). Promotes to MRU on hit."""
         async with self._lock:
-            self._sketch.increment(key)
+            if self.use_tinylfu:
+                self._sketch.increment(key)
             if key not in self._data:
                 self.misses += 1
                 return None
@@ -95,7 +96,8 @@ class LRUCache(Generic[V]):
     async def set(self, key: str, value: V) -> None:
         """Insert or update a key. Uses W-TinyLFU admission when enabled, else pure LRU eviction."""
         async with self._lock:
-            self._sketch.increment(key)
+            if self.use_tinylfu:
+                self._sketch.increment(key)
             if key in self._data:
                 self._data.move_to_end(key)
                 self._data[key] = (value, time.monotonic())

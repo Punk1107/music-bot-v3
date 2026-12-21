@@ -305,3 +305,7 @@ class DoubleBufferHandover:
         entry = self._staged.pop(guild_id, None)
         if entry is not None:
             entry[1].cleanup()
+
+    def close(self) -> None:
+        for gid in list(self._staged.keys()):
+            self.clear_guild(gid)

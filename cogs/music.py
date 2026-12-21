@@ -350,6 +350,9 @@ class MusicCog(commands.Cog, name="Music"):
             logger.info("Voice reconnect attempt %d/%d for guild %d in %.0fs…",
                         attempt, config.RECONNECT_ATTEMPTS, guild_id, delay)
             await asyncio.sleep(delay)
+            if player.intentional_disconnect:
+                logger.debug("Reconnect aborted for guild %d: intentional_disconnect set during backoff.", guild_id)
+                return None
             try:
                 old_vc = guild.voice_client
                 if old_vc:
@@ -414,10 +417,44 @@ class MusicCog(commands.Cog, name="Music"):
             return
 
         _retry_skip_depth: Optional[int] = None
+        _np_payload: Optional[tuple] = None
 
         async with player._playing_lock:
             player._pending_play = False  # consume the pending flag
-            _retry_skip_depth = await self._play_next_locked(guild_id, skip_depth=skip_depth)
+            _retry_skip_depth, _np_payload = await self._play_next_locked(guild_id, skip_depth=skip_depth)
+
+        # ── Post-lock: send Now-Playing embed without holding _playing_lock ──
+        if _np_payload is not None:
+            _np_track, _old_np_msg, _np_seq = _np_payload
+            if player._play_seq == _np_seq and player.text_channel:
+                if _old_np_msg and hasattr(_old_np_msg, "edit"):
+                    try:
+                        await _old_np_msg.edit(view=None)
+                    except Exception:
+                        pass
+                old_view = getattr(player, "_np_view", None)
+                if old_view is not None and hasattr(old_view, "stop"):
+                    try:
+                        old_view.stop()
+                    except Exception:
+                        pass
+                    player._np_view = None
+                try:
+                    color = await get_dominant_color(_np_track.thumbnail, self.bot.http_session)
+                    if player._play_seq == _np_seq:
+                        player._cached_base_color = color
+                        locale = await get_locale(guild_id, self.bot.db)
+                        embed = now_playing_embed(player, color, self.bot.user, theme=player.embed_theme, locale=locale)
+                        view = MusicControlView(self.bot, guild_id)
+                        msg = await player.text_channel.send(embed=embed, view=view)
+                        if player._play_seq == _np_seq:
+                            player._np_view = view
+                            player.now_playing_msg = msg
+                            player.now_playing_msg_id = msg.id
+                        else:
+                            view.stop()
+                except Exception as exc:
+                    logger.warning("Could not send now-playing embed: %s", exc)
 
         # ── Post-lock: handle error-retry or a pending follow-up ─────────────
         if _retry_skip_depth is not None:
@@ -428,7 +465,7 @@ class MusicCog(commands.Cog, name="Music"):
             player._pending_play = False
             self.bot.track_task(self._play_next(guild_id))
 
-    async def _play_next_locked(self, guild_id: int, *, skip_depth: int = 0) -> Optional[int]:
+    async def _play_next_locked(self, guild_id: int, *, skip_depth: int = 0) -> tuple[Optional[int], Optional[tuple]]:
         """
         Inner playback logic — MUST be called while _playing_lock is held.
 
@@ -441,14 +478,14 @@ class MusicCog(commands.Cog, name="Music"):
 
         guild  = self.bot.get_guild(guild_id)
         if not guild:
-            return None
+            return None, None
 
         vc: Optional[discord.VoiceClient] = guild.voice_client
         if not vc or not vc.is_connected():
             vc = await self._try_reconnect(guild_id)
             if not vc:
                 player.reset()
-                return None
+                return None, None
             # Fix B: give discord.py a moment to fully settle the new voice
             # connection before we check is_playing() — without this, a fresh
             # VC may briefly report is_playing()=True from stale internal state,
@@ -457,7 +494,7 @@ class MusicCog(commands.Cog, name="Music"):
 
         if vc.is_playing() or vc.is_paused():
             logger.debug("guild %d: _play_next while already playing/paused — ignoring.", guild_id)
-            return None
+            return None, None
 
         old_np_msg = getattr(player, "now_playing_msg", None)
         if player.now_playing:
@@ -560,7 +597,7 @@ class MusicCog(commands.Cog, name="Music"):
                 await self.bot.db.clear_session_state(guild_id)
             if hasattr(self.bot, "update_clean_board"):
                 self.bot.track_task(self.bot.update_clean_board(guild_id))
-            return None
+            return None, None
 
         # ── Resolve stream URL (circuit breaker guarded) ──────────────────────
         import time as _time
@@ -603,30 +640,30 @@ class MusicCog(commands.Cog, name="Music"):
                 await self.bot.db.clear_session_state(guild_id)
             if hasattr(self.bot, "update_clean_board"):
                 self.bot.track_task(self.bot.update_clean_board(guild_id))
-            return None
+            return None, None
         except Exception as exc:
             logger.warning("Stream URL resolve failed for '%s': %s", next_track.title[:50], exc)
             if skip_depth < config.SKIP_ERROR_LIMIT:
                 await notify_playback_error(self.bot, guild_id, next_track.title, exc)
                 # Signal retry — caller will call _play_next after lock release
-                return skip_depth + 1
+                return skip_depth + 1, None
             player.reset()
             if hasattr(self.bot, "db") and hasattr(self.bot.db, "clear_session_state"):
                 await self.bot.db.clear_session_state(guild_id)
             if hasattr(self.bot, "update_clean_board"):
                 self.bot.track_task(self.bot.update_clean_board(guild_id))
-            return None
+            return None, None
 
         if not stream_url:
             logger.warning("No stream URL for '%s'", next_track.title[:50])
             if skip_depth < config.SKIP_ERROR_LIMIT:
-                return skip_depth + 1  # signal retry
+                return skip_depth + 1, None  # signal retry
             player.reset()
             if hasattr(self.bot, "db") and hasattr(self.bot.db, "clear_session_state"):
                 await self.bot.db.clear_session_state(guild_id)
             if hasattr(self.bot, "update_clean_board"):
                 self.bot.track_task(self.bot.update_clean_board(guild_id))
-            return None
+            return None, None
 
         # ── Build FFmpeg options (Gen 5.0 + Gen 6.0 Domain 1 DSP) ──────────────
         from core.audio import build_player_ffmpeg_options
@@ -712,8 +749,8 @@ class MusicCog(commands.Cog, name="Music"):
         except Exception as exc:
             logger.error("FFmpeg start failed: %s", exc)
             if skip_depth < config.SKIP_ERROR_LIMIT:
-                return skip_depth + 1  # signal retry
-            return None
+                return skip_depth + 1, None  # signal retry
+            return None, None
 
         # ── Update player state ───────────────────────────────────────────────
         import datetime
@@ -745,33 +782,16 @@ class MusicCog(commands.Cog, name="Music"):
         )
 
         # ── Send now-playing embed / Clean Board update ───────────────────────
+        np_payload: Optional[tuple] = None
         if cfg_server.clean_mode and cfg_server.board_message_id and hasattr(self.bot, "update_clean_board"):
             self.bot.track_task(self.bot.update_clean_board(guild_id))
         elif player.text_channel:
-            # Disable components on old now_playing_msg to avoid lingering active buttons
-            if old_np_msg and hasattr(old_np_msg, "edit"):
-                try:
-                    await old_np_msg.edit(view=None)
-                except Exception:
-                    pass
-            try:
-                color = await get_dominant_color(next_track.thumbnail, self.bot.http_session)
-                # Perf-1: cache resolved base color on player so _np_refresh
-                # can skip re-fetching the thumbnail on every 7-second tick.
-                player._cached_base_color = color
-                locale = await get_locale(guild_id, self.bot.db)
-                embed = now_playing_embed(player, color, self.bot.user, theme=player.embed_theme, locale=locale)
-                view  = MusicControlView(self.bot, guild_id)
-                msg   = await player.text_channel.send(embed=embed, view=view)
-                player.now_playing_msg    = msg
-                player.now_playing_msg_id = msg.id
-            except Exception as exc:
-                logger.warning("Could not send now-playing embed: %s", exc)
+            np_payload = (next_track, old_np_msg, player._play_seq)
 
         # ── Schedule predictive prefetch for next track ───────────────────────
         self._schedule_prefetch(guild_id, next_track)
 
-        return None
+        return None, np_payload
 
 
 
@@ -813,34 +833,39 @@ class MusicCog(commands.Cog, name="Music"):
         delay = max(0, dur - ahead)
 
         async def _prefetch_after_delay():
-            await asyncio.sleep(delay)
-            from sources.router import classify, SourceKind
-            sources = getattr(self.bot, "sources_router", None)
-            if sources and classify(next_track.url) != SourceKind.UNKNOWN:
-                await sources.get_stream_url(next_track)
-            else:
-                await self.bot.youtube.prefetch_stream_url(next_track)
-            # Gen 6.0 Feature 1.1: Background 10s PCM chunk BPM analysis during prefetch
-            p_now = self.bot.get_player(guild_id)
-            if getattr(p_now, "dsp", None) and p_now.dsp.beatmatch:
-                from dsp.pcm_engine import PCMChunkAnalyzer
-                if current_track.stream_url_cache and not current_track.detected_bpm:
-                    bpm_curr = await PCMChunkAnalyzer.detect_bpm(
-                        current_track.stream_url_cache,
-                        track_duration=current_track.duration,
-                        http_headers=getattr(current_track, "http_headers", None),
-                    )
-                    if bpm_curr:
-                        current_track.detected_bpm = bpm_curr
-                        p_now.dsp.last_track_bpm = bpm_curr
-                if next_track.stream_url_cache and not next_track.detected_bpm:
-                    bpm_next = await PCMChunkAnalyzer.detect_bpm(
-                        next_track.stream_url_cache,
-                        track_duration=next_track.duration,
-                        http_headers=getattr(next_track, "http_headers", None),
-                    )
-                    if bpm_next:
-                        next_track.detected_bpm = bpm_next
+            try:
+                await asyncio.sleep(delay)
+                from sources.router import classify, SourceKind
+                sources = getattr(self.bot, "sources_router", None)
+                if sources and classify(next_track.url) != SourceKind.UNKNOWN:
+                    await sources.get_stream_url(next_track)
+                else:
+                    await self.bot.youtube.prefetch_stream_url(next_track)
+                # Gen 6.0 Feature 1.1: Background 10s PCM chunk BPM analysis during prefetch
+                p_now = self.bot.get_player(guild_id)
+                if getattr(p_now, "dsp", None) and p_now.dsp.beatmatch:
+                    from dsp.pcm_engine import PCMChunkAnalyzer
+                    if current_track.stream_url_cache and not current_track.detected_bpm:
+                        bpm_curr = await PCMChunkAnalyzer.detect_bpm(
+                            current_track.stream_url_cache,
+                            track_duration=current_track.duration,
+                            http_headers=getattr(current_track, "http_headers", None),
+                        )
+                        if bpm_curr:
+                            current_track.detected_bpm = bpm_curr
+                            p_now.dsp.last_track_bpm = bpm_curr
+                    if next_track.stream_url_cache and not next_track.detected_bpm:
+                        bpm_next = await PCMChunkAnalyzer.detect_bpm(
+                            next_track.stream_url_cache,
+                            track_duration=next_track.duration,
+                            http_headers=getattr(next_track, "http_headers", None),
+                        )
+                        if bpm_next:
+                            next_track.detected_bpm = bpm_next
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.debug("guild %d: background prefetch failed: %s", guild_id, exc)
 
         player._prefetch_task = self.bot.track_task(_prefetch_after_delay())
 
@@ -1732,7 +1757,10 @@ class MusicCog(commands.Cog, name="Music"):
         if not player.now_playing:
             await interaction.followup.send(embed=info_embed(t("error.not_playing", locale), t("queue.empty", locale)))
             return
-        color = await get_dominant_color(player.now_playing.thumbnail, self.bot.http_session)
+        color = getattr(player, "_cached_base_color", None)
+        if not color:
+            color = await get_dominant_color(player.now_playing.thumbnail, self.bot.http_session)
+            player._cached_base_color = color
         vc = interaction.guild.voice_client if interaction.guild else None
         embed = now_playing_embed(
             player,

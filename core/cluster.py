@@ -260,4 +260,5 @@ class HARuntimeHub:
         self.drain = GracefulDrainManager(bot)
 
     def close(self) -> None:
+        self.handover.close()
         self.shm_cache.close()

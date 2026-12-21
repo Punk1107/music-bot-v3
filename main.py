@@ -454,37 +454,50 @@ class MusicBot(commands.Bot):
                 bt.cancel()
             await asyncio.gather(*bg_tasks, return_exceptions=True)
 
-        # Tier-S+ F11: Persist FULL session state (including now_playing position)
-        for guild_id, player in list(self._players.items()):
-            if player.now_playing or player.queue:
-                guild = self.get_guild(guild_id)
-                vc    = _get_voice_client(guild)
-                vc_ch = _get_voice_channel(vc)
-                channel_id      = vc_ch.id if vc_ch else (player.last_channel_id or 0)
-                text_channel_id = player.text_channel.id if player.text_channel else 0
-                try:
-                    await self.db.save_session_state(
-                        guild_id        = guild_id,
-                        channel_id      = channel_id,
-                        text_channel_id = text_channel_id,
-                        now_playing     = player.now_playing,
-                        elapsed_secs    = player.elapsed_seconds,
-                        queue           = player.queue,
-                        loop_mode       = player.loop_mode.value,
-                        volume          = player.volume,
-                        effects         = [e.value for e in player.effects],
-                    )
-                except Exception as exc:
-                    logger.warning("Session state save on shutdown guild %d: %s", guild_id, exc)
-
-        # Disconnect all voice clients with per-guild timeout
-        for guild in self.guilds:
+        # Tier-S+ F11: Persist FULL session state concurrently across active guilds
+        async def _save_one_session(gid: int, p: Any) -> None:
+            guild = self.get_guild(gid)
             vc = _get_voice_client(guild)
-            if vc and vc.is_connected():
-                try:
-                    await asyncio.wait_for(vc.disconnect(force=True), timeout=5.0)
-                except Exception:
-                    pass
+            vc_ch = _get_voice_channel(vc)
+            channel_id = vc_ch.id if vc_ch else (p.last_channel_id or 0)
+            text_channel_id = p.text_channel.id if p.text_channel else 0
+            try:
+                await self.db.save_session_state(
+                    guild_id=gid,
+                    channel_id=channel_id,
+                    text_channel_id=text_channel_id,
+                    now_playing=p.now_playing,
+                    elapsed_secs=p.elapsed_seconds,
+                    queue=p.queue,
+                    loop_mode=p.loop_mode.value,
+                    volume=p.volume,
+                    effects=[e.value for e in p.effects],
+                )
+            except Exception as exc:
+                logger.warning("Session state save on shutdown guild %d: %s", gid, exc)
+
+        save_coros = [
+            _save_one_session(gid, p)
+            for gid, p in list(self._players.items())
+            if p.now_playing or p.queue
+        ]
+        if save_coros:
+            await asyncio.gather(*save_coros, return_exceptions=True)
+
+        # Disconnect all voice clients concurrently with per-guild timeout
+        async def _disc_vc(vc_obj: Any) -> None:
+            try:
+                await asyncio.wait_for(vc_obj.disconnect(force=True), timeout=5.0)
+            except Exception:
+                pass
+
+        disc_coros = [
+            _disc_vc(_get_voice_client(g))
+            for g in self.guilds
+            if (_get_voice_client(g) is not None and _get_voice_client(g).is_connected())  # type: ignore[union-attr]
+        ]
+        if disc_coros:
+            await asyncio.gather(*disc_coros, return_exceptions=True)
 
         # Tier-S+ F13: Close FFmpeg warm pool
         await self.ffmpeg_pool.close()
@@ -649,9 +662,33 @@ class MusicBot(commands.Bot):
 
     async def on_guild_remove(self, guild: discord.Guild) -> None:
         logger.info("Left guild: %s (ID: %d)", guild.name, guild.id)
-        player = self._players.pop(guild.id, None)
+        gid = guild.id
+        player = self._players.pop(gid, None)
         if player:
             player.destroy()
+        for attr, method in (
+            ("db", "remove_guild_cache"),
+            ("intelligence", "remove_guild"),
+            ("governance", "remove_guild"),
+            ("party", "remove_guild"),
+            ("localflow", "remove_guild"),
+            ("voice_ducker", "clear_guild"),
+            ("radio_watchdog", "unregister"),
+        ):
+            svc = getattr(self, attr, None)
+            fn = getattr(svc, method, None) if svc is not None else None
+            if callable(fn):
+                try:
+                    fn(gid)
+                except Exception:
+                    pass
+        ws = getattr(self, "webserver", None)
+        ds = getattr(ws, "dashboard_service", None) if ws is not None else None
+        if ds is not None and hasattr(ds, "remove_guild"):
+            try:
+                ds.remove_guild(gid)
+            except Exception:
+                pass
 
     async def on_voice_state_update(
         self,
@@ -761,7 +798,10 @@ class MusicBot(commands.Bot):
                                     self.get_player(_guild_id).last_channel_id = d_ch.id
                                     logger.info("Smart Follow-Me (delayed): migrated guild %d to %s", _guild_id, d_ch.name)
 
-                        self.track_task(_delayed_follow_me(), name=f"follow_me_{guild.id}")
+                        prev_fm = getattr(player, "_follow_me_task", None)
+                        if prev_fm is not None and not prev_fm.done():
+                            prev_fm.cancel()
+                        player._follow_me_task = self.track_task(_delayed_follow_me(), name=f"follow_me_{guild.id}")
             except Exception as fm_exc:
                 logger.debug("Smart Follow-Me check skipped: %s", fm_exc)
 
@@ -868,12 +908,6 @@ class MusicBot(commands.Bot):
         if cfg.request_channel_id and message.channel.id == cfg.request_channel_id:
             await self._handle_request_channel(message)
             return
-
-        if config.NLU_ENABLED and message.content:
-            result = self.nlu.parse(message.content)
-            from models.enums import NLUIntent
-            if result.intent != NLUIntent.UNKNOWN:
-                pass
 
         await self.process_commands(message)
 
@@ -1700,10 +1734,12 @@ class MusicBot(commands.Bot):
         """
         for guild_id, player in list(self._players.items()):
             if not player.now_playing and len(player) == 0:
-                try:
-                    await self.db.clear_session_state(guild_id)
-                except Exception:
-                    pass
+                if getattr(player, "_session_persisted", True):
+                    try:
+                        await self.db.clear_session_state(guild_id)
+                        player._session_persisted = False
+                    except Exception:
+                        pass
                 continue
             if not player.now_playing:
                 continue
@@ -1724,6 +1760,7 @@ class MusicBot(commands.Bot):
                     volume          = player.volume,
                     effects         = [e.value for e in player.effects],
                 )
+                player._session_persisted = True
             except Exception as exc:
                 logger.debug("Session heartbeat error guild %d: %s", guild_id, exc)
 

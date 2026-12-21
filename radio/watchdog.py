@@ -7,6 +7,7 @@ import asyncio
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import logging
+import time
 from typing import TYPE_CHECKING, Optional
 
 from models.track import Track
@@ -25,6 +26,7 @@ class RadioSession:
     stream_url: str
     started_at: datetime
     reconnect_count: int = 0
+    healthy_since: float = 0.0
 
 
 class RadioWatchdog:
@@ -82,8 +84,12 @@ class RadioWatchdog:
         while self._running:
             try:
                 await asyncio.sleep(15)
-                for guild_id, session in list(self._sessions.items()):
-                    await self._check_guild_stream(guild_id, session)
+                items = list(self._sessions.items())
+                if items:
+                    await asyncio.gather(
+                        *(self._check_guild_stream(gid, sess) for gid, sess in items),
+                        return_exceptions=True,
+                    )
             except asyncio.CancelledError:
                 break
             except Exception as exc:
@@ -95,10 +101,6 @@ class RadioWatchdog:
             self.unregister(guild_id)
             return
 
-        vc = guild.voice_client
-        if not vc or not vc.is_connected():
-            return
-
         player = self.bot.get_player(guild_id)
         if getattr(player, "panic_frozen", False) is True:
             return
@@ -106,11 +108,31 @@ class RadioWatchdog:
             self.unregister(guild_id)
             return
 
+        vc = guild.voice_client
+        if not vc or not vc.is_connected():
+            if getattr(player, "intentional_disconnect", False):
+                return
+            music_cog = self.bot.cogs.get("Music")
+            if music_cog and hasattr(music_cog, "_try_reconnect"):
+                vc = await music_cog._try_reconnect(guild_id)
+            if not vc or not vc.is_connected():
+                return
+
         if hasattr(player, "_playing_lock") and player._playing_lock.locked():
+            return
+
+        # Reset reconnect budget after 60s of healthy continuous playback
+        if vc.is_playing():
+            now = time.monotonic()
+            if session.healthy_since <= 0.0:
+                session.healthy_since = now
+            elif session.reconnect_count > 0 and (now - session.healthy_since) >= 60.0:
+                session.reconnect_count = 0
             return
 
         # If voice client is neither playing nor paused, stream has died unexpectedly!
         if not vc.is_playing() and not vc.is_paused():
+            session.healthy_since = 0.0
             music_cog = self.bot.cogs.get("Music")
             if len(player) > 0:
                 self.unregister(guild_id)

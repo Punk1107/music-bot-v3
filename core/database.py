@@ -882,18 +882,23 @@ class DatabaseManager:
                 if busy > self._peak_busy_connections:
                     self._peak_busy_connections = busy
 
-                # Self-Healing Auto-Ping: ensures connection is alive before query
+                # Self-Healing Auto-Ping: only ping if connection has been idle > 30s
+                # (2006/2013 retry loop below already heals unexpectedly dropped sockets).
                 assert conn is not None
-                await conn.ping(reconnect=True)
+                now_mono = time.monotonic()
+                last_used = getattr(conn, "_mb_last_used", 0.0)
+                if not isinstance(last_used, (int, float)) or (now_mono - last_used > 30.0):
+                    await conn.ping(reconnect=True)
 
                 query_start = time.monotonic()
                 async with conn.cursor(aiomysql.DictCursor) as cur:
                     result = await op(conn, cur)
                 if not readonly:
                     await conn.commit()
-                else:
-                    # End consistent read snapshot cleanly when autocommit=False
+                elif not (callable(getattr(conn, "get_autocommit", None)) and conn.get_autocommit() is True):
+                    # End consistent read snapshot cleanly only when autocommit=False
                     await conn.commit()
+                setattr(conn, "_mb_last_used", time.monotonic())
 
                 query_duration_ms = (time.monotonic() - query_start) * 1000.0
                 self._total_queries += 1
@@ -1171,11 +1176,15 @@ class DatabaseManager:
         return _pb(dest_dir=dest_dir, retention_days=retention_days)
 
     def backup_stats(self) -> dict[str, Any]:
-        """Return summary of backup status for /health and telemetry."""
+        """Return summary of backup status for /health and telemetry (60s TTL cache)."""
+        now_m = time.monotonic()
+        cached = getattr(self, "_backup_stats_cache", None)
+        if cached is not None and (now_m - cached[1]) < 60.0:
+            return cached[0]
         try:
             from scripts.backup_manager import list_backups as _lb
             backups = _lb()
-            return {
+            res = {
                 "backup_enabled": getattr(config, "DB_BACKUP_ENABLED", False),
                 "total_backups": len(backups),
                 "latest_backup": backups[0]["filename"] if backups else None,
@@ -1183,13 +1192,20 @@ class DatabaseManager:
                 "latest_backup_time": backups[0]["created_at"] if backups else None,
             }
         except Exception:
-            return {
+            res = {
                 "backup_enabled": getattr(config, "DB_BACKUP_ENABLED", False),
                 "total_backups": 0,
                 "latest_backup": None,
                 "latest_backup_mb": 0.0,
                 "latest_backup_time": None,
             }
+        self._backup_stats_cache = (res, now_m)
+        return res
+
+    def remove_guild_cache(self, guild_id: int) -> None:
+        """Evict per-guild in-memory caches and locks on guild removal."""
+        self._cfg_cache.pop(guild_id, None)
+        self._guild_write_locks.pop(guild_id, None)
 
     # ── 1. Server Config (Normalized 20-Column Design) ────────────────────────
 
@@ -1239,6 +1255,10 @@ class DatabaseManager:
 
         async with self._cfg_lock:
             self._cfg_cache[guild_id] = (cfg, time.monotonic())
+            if len(self._cfg_cache) > 2048:
+                oldest_gid = next(iter(self._cfg_cache))
+                if oldest_gid != guild_id:
+                    self._cfg_cache.pop(oldest_gid, None)
 
         try:
             from core.i18n import set_locale_cache
@@ -1637,6 +1657,9 @@ class DatabaseManager:
         clean_q = query.strip()[:200]
         if not clean_q:
             return
+        sh_ctr = getattr(self, "_search_history_inserts", 0) + 1
+        self._search_history_inserts = sh_ctr
+        should_prune = (sh_ctr % 50 == 0)
 
         if self.is_mysql_active:
             async def _op(conn: aiomysql.Connection, cur: aiomysql.DictCursor) -> None:
@@ -1644,19 +1667,20 @@ class DatabaseManager:
                     "INSERT INTO search_history (guild_id, user_id, query) VALUES (%s, %s, %s)",
                     (guild_id, user_id, clean_q),
                 )
-                await cur.execute(
-                    """
-                    DELETE FROM search_history
-                    WHERE guild_id = %s AND id NOT IN (
-                        SELECT id FROM (
-                            SELECT id FROM search_history
-                            WHERE guild_id = %s
-                            ORDER BY used_at DESC LIMIT 500
-                        ) AS recent_sh
+                if should_prune:
+                    await cur.execute(
+                        """
+                        DELETE FROM search_history
+                        WHERE guild_id = %s AND id NOT IN (
+                            SELECT id FROM (
+                                SELECT id FROM search_history
+                                WHERE guild_id = %s
+                                ORDER BY used_at DESC LIMIT 500
+                            ) AS recent_sh
+                        )
+                        """,
+                        (guild_id, guild_id),
                     )
-                    """,
-                    (guild_id, guild_id),
-                )
 
             await self._run_mysql(_op, guild_id=guild_id)
 
@@ -1666,15 +1690,16 @@ class DatabaseManager:
                     "INSERT INTO search_history (guild_id, user_id, query) VALUES (?, ?, ?)",
                     (guild_id, user_id, clean_q),
                 )
-                await conn.execute(
-                    """
-                    DELETE FROM search_history WHERE guild_id = ? AND id NOT IN (
-                        SELECT id FROM search_history WHERE guild_id = ?
-                        ORDER BY used_at DESC LIMIT 500
+                if should_prune:
+                    await conn.execute(
+                        """
+                        DELETE FROM search_history WHERE guild_id = ? AND id NOT IN (
+                            SELECT id FROM search_history WHERE guild_id = ?
+                            ORDER BY used_at DESC LIMIT 500
+                        )
+                        """,
+                        (guild_id, guild_id),
                     )
-                    """,
-                    (guild_id, guild_id),
-                )
                 await conn.commit()
 
     async def get_search_history(
@@ -3815,24 +3840,18 @@ class DatabaseManager:
                     return False
                 pl_id = pl["id"]
                 await cur.execute(
-                    "SELECT id FROM playlist_tracks WHERE playlist_id = %s ORDER BY position ASC LIMIT 1 OFFSET %s",
+                    "SELECT id, position FROM playlist_tracks WHERE playlist_id = %s ORDER BY position ASC LIMIT 1 OFFSET %s",
                     (pl_id, pos_idx),
                 )
                 tr = await cur.fetchone()
                 if not tr:
                     return False
                 await cur.execute("DELETE FROM playlist_tracks WHERE id = %s", (tr["id"],))
-                # Re-index positions
+                # Single-SQL position compaction (replaces N+1 UPDATE loop)
                 await cur.execute(
-                    "SELECT id FROM playlist_tracks WHERE playlist_id = %s ORDER BY position ASC",
-                    (pl_id,),
+                    "UPDATE playlist_tracks SET position = position - 1 WHERE playlist_id = %s AND position > %s",
+                    (pl_id, int(tr["position"])),
                 )
-                remaining = await cur.fetchall()
-                for idx, r in enumerate(remaining):
-                    await cur.execute(
-                        "UPDATE playlist_tracks SET position = %s WHERE id = %s",
-                        (idx, r["id"]),
-                    )
                 return True
             ok = await self._run_mysql(_op, guild_id=guild_id)
             if ok and self._migration_mode == "dual_write":
@@ -3852,23 +3871,17 @@ class DatabaseManager:
                 return False
             pl_id = pl["id"]
             cur = await conn.execute(
-                "SELECT id FROM playlist_tracks WHERE playlist_id = ? ORDER BY position ASC LIMIT 1 OFFSET ?",
+                "SELECT id, position FROM playlist_tracks WHERE playlist_id = ? ORDER BY position ASC LIMIT 1 OFFSET ?",
                 (pl_id, pos_idx),
             )
             tr = await cur.fetchone()
             if not tr:
                 return False
             await conn.execute("DELETE FROM playlist_tracks WHERE id = ?", (tr["id"],))
-            cur = await conn.execute(
-                "SELECT id FROM playlist_tracks WHERE playlist_id = ? ORDER BY position ASC",
-                (pl_id,),
+            await conn.execute(
+                "UPDATE playlist_tracks SET position = position - 1 WHERE playlist_id = ? AND position > ?",
+                (pl_id, int(tr["position"])),
             )
-            remaining = await cur.fetchall()
-            for idx, r in enumerate(remaining):
-                await conn.execute(
-                    "UPDATE playlist_tracks SET position = ? WHERE id = ?",
-                    (idx, r["id"]),
-                )
             await conn.commit()
             return True
 

@@ -202,6 +202,8 @@ async def forward_to_dev_channel(
     if len(_recent_errors) > 200:
         cutoff = now - (2 * rate_limit_secs)
         _recent_errors = {k: v for k, v in _recent_errors.items() if v >= cutoff}
+        for stale_k in [k for k in _suppressed_counts if k not in _recent_errors]:
+            _suppressed_counts.pop(stale_k, None)
 
     tb = "".join(traceback.format_exception(type(error), error, error.__traceback__))
     ctx_info = ""

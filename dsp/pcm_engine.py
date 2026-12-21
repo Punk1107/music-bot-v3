@@ -58,6 +58,7 @@ class PsychoacousticPCMTransformer(discord.AudioSource):
         soundboard: Optional[Any] = None,
         broadcaster: Optional[Any] = None,
         on_pcm_frame: Optional[Callable[[bytes], None]] = None,
+        has_telemetry_viewers: Optional[Callable[[], bool]] = None,
     ) -> None:
         if not isinstance(original, discord.AudioSource):
             raise TypeError(f"expected AudioSource not {original.__class__.__name__}")
@@ -70,6 +71,7 @@ class PsychoacousticPCMTransformer(discord.AudioSource):
         self._soundboard = soundboard
         self._broadcaster = broadcaster
         self._on_pcm_frame = on_pcm_frame
+        self._has_telemetry_viewers = has_telemetry_viewers
 
         # Live voice ducking gain (1.2)
         self._duck_gain: float = 1.0
@@ -132,9 +134,21 @@ class PsychoacousticPCMTransformer(discord.AudioSource):
         else:
             self._duck_gain = 1.0
 
+        fc = self._frame_counter
+        samples: Optional[array.array] = None
+        usable = (len(ret) // 4) * 4
+
+        def _get_samples() -> Optional[array.array]:
+            nonlocal samples
+            if samples is None and usable >= 4:
+                arr = array.array("h")
+                arr.frombytes(ret[:usable])
+                samples = arr
+            return samples
+
         # ── Telemetry & Phase Correlation check (fixed 100 ms cadence = every 5 frames) ────
         # Keeping EMA & LUFS on a fixed 100 ms tick prevents 5x window collapse during phase clamping.
-        if self._frame_counter % 5 == 0:
+        if fc % 5 == 0:
             rho = stereo_phase_correlation_pcm(ret)
             self._rolling_rho = 0.7 * self._rolling_rho + 0.3 * rho
             dsp.last_phase_corr = round(self._rolling_rho, 3)
@@ -145,25 +159,17 @@ class PsychoacousticPCMTransformer(discord.AudioSource):
                 dsp.phase_clamp_active = False
 
             # Gen 6.0 Feature 5.10: ITU-R BS.1770 LUFS + Lissajous Goniometer (100ms cadence)
-            dsp.last_lufs = self._broadcast_meter.ingest_pcm(ret)
+            arr_s = _get_samples()
+            if arr_s is not None:
+                dsp.last_lufs = self._broadcast_meter.ingest_samples(arr_s)
+            else:
+                dsp.last_lufs = self._broadcast_meter.ingest_pcm(ret)
 
         need_phase_clamp = bool(dsp.phase_guard and dsp.phase_clamp_active)
 
-        # ── Live RMS metering (1.19) & Hilbert analytic envelope (1.15) ──────
-        if self._frame_counter % 10 == 0:
+        # ── Live RMS metering (1.19) staggered to fc % 10 == 2 (200ms cadence) ──
+        if fc % 10 == 2:
             rms = pcm_rms_linear(ret)
-            # Gen 6.0 Feature 5.7: Constant-Q Transform (CQT) logarithmic spectrum (200ms cadence)
-            usable_cqt = (len(ret) // 4) * 4
-            if usable_cqt >= 512:
-                arr_cqt = array.array("h")
-                arr_cqt.frombytes(ret[:usable_cqt])
-                n_pairs = len(arr_cqt) // 2
-                take = min(256, n_pairs)
-                mono_cqt = [
-                    ((arr_cqt[i * 2] + arr_cqt[i * 2 + 1]) * 0.5) / 32768.0
-                    for i in range(n_pairs - take, n_pairs)
-                ]
-                dsp.last_cqt = self._cqt_analyzer.compute(mono_cqt)
             raw_vol = float(getattr(self.original, "volume", 1.0))
             if raw_vol > 1e-3 and rms > 1e-6:
                 norm_rms = rms / raw_vol
@@ -179,15 +185,29 @@ class PsychoacousticPCMTransformer(discord.AudioSource):
                     wet_lin = 10.0 ** (dsp.last_wet_rms_db / 20.0)
                     dsp.compare_makeup_db = rms_gain_delta_db(wet_lin, dry_lin)
 
-            # Periodic 64-sample downsampled Hilbert analytic amplitude readout
-            if dsp.sidechain or self._frame_counter % 50 == 0:
-                usable = (len(ret) // 4) * 4
-                if usable >= 256:
-                    arr = array.array("h")
-                    arr.frombytes(ret[:usable])
+        # ── Gen 6.0 Feature 5.7: CQT spectrum staggered to fc % 10 == 4 (200ms cadence) ──
+        if fc % 10 == 4 and (self._has_telemetry_viewers is None or self._has_telemetry_viewers()):
+            if usable >= 512:
+                arr_cqt = _get_samples()
+                if arr_cqt is not None:
+                    n_pairs = len(arr_cqt) // 2
+                    take = min(256, n_pairs)
+                    inv_scale = 0.5 / 32768.0
+                    mono_cqt = [
+                        (arr_cqt[i * 2] + arr_cqt[i * 2 + 1]) * inv_scale
+                        for i in range(n_pairs - take, n_pairs)
+                    ]
+                    dsp.last_cqt = self._cqt_analyzer.compute(mono_cqt)
+
+        # ── Periodic 64-sample Hilbert analytic envelope (1.15) staggered to fc % 50 == 7 ──
+        if (dsp.sidechain and fc % 10 == 7) or fc % 50 == 7:
+            if usable >= 256:
+                arr = _get_samples()
+                if arr is not None:
                     step = max(2, (len(arr) // 2) // 64 * 2)
+                    inv_scale = 0.5 / 32768.0
                     mono_slice = [
-                        ((arr[i] + arr[i + 1]) * 0.5) / 32768.0
+                        (arr[i] + arr[i + 1]) * inv_scale
                         for i in range(0, min(len(arr), step * 64), step)
                     ]
                     if mono_slice:
@@ -199,31 +219,28 @@ class PsychoacousticPCMTransformer(discord.AudioSource):
         # ── Fast-path bypass when no sample mutation is needed ───────────────
         apply_duck = self._duck_gain < 0.995
         if apply_duck or need_phase_clamp:
-            usable = (len(ret) // 4) * 4
-            if usable >= 4:
-                samples = array.array("h")
-                samples.frombytes(ret[:usable])
-
+            mut_samples = _get_samples()
+            if mut_samples is not None:
                 g = self._duck_gain if apply_duck else 1.0
                 # If phase guard triggered (ρ_LR < -0.25), attenuate side channel S=(L-R)/2 to 35%
                 side_scale = 0.35 if need_phase_clamp else 1.0
 
                 if need_phase_clamp:
-                    for i in range(0, len(samples), 2):
-                        l_in = samples[i]
-                        r_in = samples[i + 1]
+                    for i in range(0, len(mut_samples), 2):
+                        l_in = mut_samples[i]
+                        r_in = mut_samples[i + 1]
                         mid = 0.5 * (l_in + r_in)
                         side = 0.5 * (l_in - r_in) * side_scale
                         l_out = int((mid + side) * g)
                         r_out = int((mid - side) * g)
-                        samples[i] = 32767 if l_out > 32767 else (-32768 if l_out < -32768 else l_out)
-                        samples[i + 1] = 32767 if r_out > 32767 else (-32768 if r_out < -32768 else r_out)
+                        mut_samples[i] = 32767 if l_out > 32767 else (-32768 if l_out < -32768 else l_out)
+                        mut_samples[i + 1] = 32767 if r_out > 32767 else (-32768 if r_out < -32768 else r_out)
                 else:
-                    for i, sample in enumerate(samples):
+                    for i, sample in enumerate(mut_samples):
                         v = int(sample * g)
-                        samples[i] = 32767 if v > 32767 else (-32768 if v < -32768 else v)
+                        mut_samples[i] = 32767 if v > 32767 else (-32768 if v < -32768 else v)
 
-                ret = samples.tobytes() + (ret[usable:] if usable < len(ret) else b"")
+                ret = mut_samples.tobytes() + (ret[usable:] if usable < len(ret) else b"")
 
         # ── Gen 6.0 Feature 3.3: Live Crowd Soundboard additive PCM overlay ──
         if self._soundboard is not None and getattr(self._soundboard, "pending_frames", 0) > 0:

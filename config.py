@@ -243,9 +243,22 @@ def setup_logging() -> None:
     error_log.setLevel(logging.ERROR)
     error_log.setFormatter(fmt)
 
+    import atexit
+    import queue as _queue
+    from logging.handlers import QueueHandler, QueueListener
+
     root.addHandler(console)
-    root.addHandler(full_log)
-    root.addHandler(error_log)
+
+    # Offload rotating file I/O (especially DEBUG logs) to a background thread
+    # so disk writes/rotations never stall the asyncio event loop.
+    log_queue: _queue.SimpleQueue = _queue.SimpleQueue()
+    queue_handler = QueueHandler(log_queue)
+    queue_handler.setLevel(logging.DEBUG)
+    root.addHandler(queue_handler)
+
+    listener = QueueListener(log_queue, full_log, error_log, respect_handler_level=True)
+    listener.start()
+    atexit.register(listener.stop)
 
     # Silence noisy third-party loggers, but keep discord.voice_client &
     # discord.player at INFO so voice handshake / DAVE / Opus issues surface in cloud logs.

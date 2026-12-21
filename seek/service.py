@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import datetime
+import inspect
 import logging
 import time
 from typing import TYPE_CHECKING, Any, Optional, Tuple
@@ -28,6 +29,8 @@ class SeekService:
 
     def __init__(self, bot: "MusicBot") -> None:
         self.bot = bot
+        self._hot_reload_locks: dict[int, asyncio.Lock] = {}
+        self._hot_reload_pending: dict[int, Optional[int]] = {}
 
     async def seek_to(self, guild_id: int, target_seconds: int) -> bool:
         """
@@ -88,10 +91,17 @@ class SeekService:
                         timeout=15.0,
                     )
                 else:
-                    stream_url = await asyncio.wait_for(
-                        self.bot.youtube.get_stream_url(track.url, track),
-                        timeout=15.0,
-                    )
+                    yt_breaker = getattr(self.bot, "yt_breaker", None)
+                    if yt_breaker is not None and inspect.iscoroutinefunction(getattr(yt_breaker, "call", None)):
+                        stream_url = await asyncio.wait_for(
+                            yt_breaker.call(self.bot.youtube.get_stream_url, track.url, track),
+                            timeout=15.0,
+                        )
+                    else:
+                        stream_url = await asyncio.wait_for(
+                            self.bot.youtube.get_stream_url(track.url, track),
+                            timeout=15.0,
+                        )
             except Exception as exc:
                 logger.error("seek_to: failed to resolve stream URL for guild %d: %s", guild_id, exc)
                 return False
@@ -222,7 +232,21 @@ class SeekService:
         """
         Hot-reload current audio stream at current elapsed position
         to apply new volume, effects, speed, pitch, etc. without advancing the queue.
+        Coalesces rapid bursts of DSP/EQ/volume changes per guild into a single FFmpeg restart.
         """
+        lock = self._hot_reload_locks.setdefault(guild_id, asyncio.Lock())
+        if lock.locked():
+            self._hot_reload_pending[guild_id] = position
+            return True
+
+        async with lock:
+            ok = await self._do_hot_reload(guild_id, position)
+            while guild_id in self._hot_reload_pending:
+                next_pos = self._hot_reload_pending.pop(guild_id)
+                ok = await self._do_hot_reload(guild_id, next_pos)
+            return ok
+
+    async def _do_hot_reload(self, guild_id: int, position: Optional[int] = None) -> bool:
         player = self.bot.get_player(guild_id)
         if not player.now_playing:
             return False

@@ -572,14 +572,12 @@ class GuildPlayer:
         queue = self.queue
         if not queue or position <= 1:
             return max(0, eta)
-        # Gen 6.0 Feature 9.25: Fenwick Tree O(log N) prefix duration sum
-        from core.math_structures import FenwickTree
-        durs = [
-            int((t.duration or 0) / speed) if abs(speed - 1.0) > 0.001 else (t.duration or 0)
-            for t in queue
-        ]
-        bit = FenwickTree(durs)
-        eta += int(bit.prefix_sum(min(len(queue), position - 1)))
+        import itertools
+        raw_sum = sum((t.duration or 0) for t in itertools.islice(queue, position - 1))
+        if abs(speed - 1.0) > 0.001:
+            eta += int(raw_sum / speed)
+        else:
+            eta += int(raw_sum)
         return max(0, eta)
 
     def vote_threshold(self, voice_member_count: int) -> int:
@@ -661,6 +659,14 @@ class GuildPlayer:
         self.play_start_time       = None
         self.now_playing_msg       = None
         self.now_playing_msg_id    = None
+        for _view_attr in ("_np_view", "_board_view"):
+            _v = getattr(self, _view_attr, None)
+            if _v is not None and hasattr(_v, "stop"):
+                try:
+                    _v.stop()
+                except Exception:
+                    pass
+                setattr(self, _view_attr, None)
         self._history_track        = None
         self.loop_mode             = LoopMode.OFF
         self.effects               = []

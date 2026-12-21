@@ -56,7 +56,10 @@ class MarkovRecommender:
         if len(self._last_two) >= 2:
             prev2, prev1 = self._last_two[-2], self._last_two[-1]
             if prev1 != item_id:
-                self._trans2[(prev2, prev1)][item_id] += 1
+                k2 = (prev2, prev1)
+                if k2 not in self._trans2 and len(self._trans2) >= 2000:
+                    self._trans2.pop(next(iter(self._trans2)), None)
+                self._trans2[k2][item_id] += 1
 
         self._last_two.append(item_id)
         if len(self._last_two) > 2:
@@ -363,7 +366,8 @@ class BanditAutoplayExplorer:
         UCB1_a = x̄_a + √(2·ln(N) / n_a)
     """
 
-    def __init__(self) -> None:
+    def __init__(self, max_arms: int = 2000) -> None:
+        self._max_arms = max(64, int(max_arms))
         self._arms: dict[str, BanditArm] = {}
         self._total_pulls: int = 0
 
@@ -373,6 +377,8 @@ class BanditAutoplayExplorer:
 
     def get_arm(self, arm_id: str) -> BanditArm:
         if arm_id not in self._arms:
+            if len(self._arms) >= self._max_arms:
+                self._arms.pop(next(iter(self._arms)), None)
             self._arms[arm_id] = BanditArm()
         return self._arms[arm_id]
 

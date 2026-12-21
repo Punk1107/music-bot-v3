@@ -27,7 +27,7 @@ import random
 import time
 import uuid
 import zlib
-from collections import defaultdict, deque
+from collections import OrderedDict, defaultdict, deque
 from typing import Any, Awaitable, Callable, Deque, Dict, List, Optional, Tuple
 
 from localflow.models import FlowNode, NodeExecutionTrace, RunRecord, WorkflowBlueprint
@@ -149,20 +149,26 @@ class P2Quantile:
 class WorkflowProfiler:
     """Feature 8.37: Live P² p50/p95/p99 latency heatmap + Offline SVG Flamegraph."""
 
-    def __init__(self) -> None:
-        self._stats: Dict[Tuple[str, str], dict] = {}
+    def __init__(self, max_entries: int = 2048) -> None:
+        self._max_entries = max(64, int(max_entries))
+        self._stats: OrderedDict[Tuple[str, str], dict] = OrderedDict()
 
     def record(self, flow_id: str, node_id: str, duration_ms: float, is_error: bool) -> None:
         key = (flow_id, node_id)
-        if key not in self._stats:
-            self._stats[key] = {
+        st = self._stats.get(key)
+        if st is None:
+            while len(self._stats) >= self._max_entries:
+                self._stats.popitem(last=False)
+            st = {
                 "p50": P2Quantile(0.50),
                 "p95": P2Quantile(0.95),
                 "p99": P2Quantile(0.99),
                 "runs": 0,
                 "errors": 0,
             }
-        st = self._stats[key]
+            self._stats[key] = st
+        else:
+            self._stats.move_to_end(key)
         st["p50"].update(duration_ms)
         st["p95"].update(duration_ms)
         st["p99"].update(duration_ms)
@@ -220,38 +226,45 @@ _PRIORITY_RANK = {"CRITICAL": 0, "NORMAL": 1, "LOW": 2}
 
 
 class PriorityFlowQueue:
-    """Feature 8.27: 3-lane priority queue with configurable drop-oldest/drop-newest shedding."""
+    """Feature 8.27: O(1) 3-lane priority queue with configurable drop-oldest/drop-newest shedding."""
 
     def __init__(self, max_size: int = 64, drop_policy: str = "drop_oldest") -> None:
         self.max_size = max(1, int(max_size))
         self.drop_policy = drop_policy
-        self._items: List[Tuple[int, float, dict]] = []
+        self._lanes: Tuple[Deque[dict], Deque[dict], Deque[dict]] = (deque(), deque(), deque())
+        self._count: int = 0
         self.dropped_count: int = 0
 
     def enqueue(self, priority: str, job: dict) -> bool:
         rank = _PRIORITY_RANK.get(str(priority).upper(), 1)
-        if len(self._items) >= self.max_size:
+        if self._count >= self.max_size:
             self.dropped_count += 1
             if self.drop_policy == "drop_newest":
                 return False
-            # Pick victim with worst (highest) priority rank, and among those, OLDEST (smallest) timestamp
-            victim_idx = max(range(len(self._items)), key=lambda i: (self._items[i][0], -self._items[i][1]))
-            victim_rank = self._items[victim_idx][0]
-            if rank > victim_rank:
+            # Drop oldest from the lowest-priority non-empty lane >= incoming rank
+            victim_lane: Optional[int] = None
+            for r in (2, 1, 0):
+                if self._lanes[r]:
+                    victim_lane = r
+                    break
+            if victim_lane is None or rank > victim_lane:
                 # Incoming job has strictly lower priority than everything queued — shed incoming job
                 return False
-            self._items.pop(victim_idx)
-        self._items.append((rank, time.monotonic(), job))
+            self._lanes[victim_lane].popleft()
+            self._count -= 1
+        self._lanes[rank].append(job)
+        self._count += 1
         return True
 
     def dequeue(self) -> Optional[dict]:
-        if not self._items:
-            return None
-        self._items.sort(key=lambda x: (x[0], x[1]))
-        return self._items.pop(0)[2]
+        for lane in self._lanes:
+            if lane:
+                self._count -= 1
+                return lane.popleft()
+        return None
 
     def __len__(self) -> int:
-        return len(self._items)
+        return self._count
 
 
 # ── Core LocalFlow DAG Execution Engine ──────────────────────────────────────
@@ -312,7 +325,7 @@ class LocalFlowEngine:
                 for t in rec.traces
             ],
         }, default=str).encode("utf-8")
-        self._history_compressed.append((rec.run_id, rec.flow_id, zlib.compress(raw, level=6)))
+        self._history_compressed.append((rec.run_id, rec.flow_id, zlib.compress(raw, level=1)))
 
     def get_run_history(self, flow_id: Optional[str] = None, limit: int = 20) -> List[dict]:
         """Feature 8.17: Decompress & return recent time-travel execution snapshots."""

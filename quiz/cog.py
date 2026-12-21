@@ -552,7 +552,7 @@ class QuizCog(commands.Cog, name="Quiz"):
             await interaction.followup.send(embed=error_embed("Unavailable", "PartyHub not initialized."), ephemeral=True)
             return
         pst = party.get_guild(interaction.guild_id)
-        frames = pst.soundboard.enqueue_sfx(sfx)
+        frames = await asyncio.to_thread(pst.soundboard.enqueue_sfx, sfx)
         player = self.bot.get_player(interaction.guild_id)
         pst.hype.record_event("soundboard", track_title=(player.now_playing.title if player.now_playing else None))
         await interaction.followup.send(
@@ -708,6 +708,13 @@ class QuizCog(commands.Cog, name="Quiz"):
             ),
             ephemeral=True,
         )
+
+    async def cog_unload(self) -> None:
+        for sess in self._active_sessions.values():
+            sess.is_active = False
+            sess.round_active = False
+        self._active_sessions.clear()
+        self._start_locks.clear()
 
 
 async def setup(bot: "MusicBot") -> None:

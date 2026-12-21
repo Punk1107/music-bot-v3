@@ -411,6 +411,11 @@
         this._updateScrubberUI();
       }
 
+      // Forward v3 live telemetry directly from WS guild_state push (avoids extra HTTP polling)
+      if (typeof window.__onDashboardTelemetry === 'function' && state.telemetry_v3) {
+        window.__onDashboardTelemetry(state.telemetry_v3, state.now_playing || null);
+      }
+
       // Update Queue
       this.renderQueue(state.queue || []);
       if (this.queueCount) this.queueCount.textContent = `${state.queue_size || 0} track(s)`;
@@ -673,6 +678,9 @@
     /* ── Queue Drag-and-Drop ──────────────────────────────────────────────── */
     renderQueue(queue) {
       if (!this.queueList) return;
+      const fp = queue.map((t, i) => `${i}|${t.url || ''}|${t.title || ''}|${t.duration || 0}`).join('\n');
+      if (this._lastQueueFp === fp) return;
+      this._lastQueueFp = fp;
       if (queue.length === 0) {
         this.queueList.innerHTML = '<li style="text-align:center; padding:2rem; color:var(--text-dim)">Queue is empty.</li>';
         return;

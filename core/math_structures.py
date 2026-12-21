@@ -118,9 +118,12 @@ class CountMinSketch4Bit:
         self._additions += 1
         if self._additions >= self.reset_threshold:
             self.halve_all()
+        h1 = xxhash64(key, seed=0x9E3779B185EBCA87)
+        h2 = xxhash64(key, seed=0xC2B2AE3D27D4EB4F) | 1
         est = 15
+        w = self.width
         for j in range(self.depth):
-            col = double_hash(key, j, self.width)
+            col = (h1 + j * h2) % w
             val = self._table[j][col]
             if val < 15:
                 val += 1
@@ -130,7 +133,10 @@ class CountMinSketch4Bit:
         return est
 
     def estimate(self, key: str) -> int:
-        return min(self._table[j][double_hash(key, j, self.width)] for j in range(self.depth))
+        h1 = xxhash64(key, seed=0x9E3779B185EBCA87)
+        h2 = xxhash64(key, seed=0xC2B2AE3D27D4EB4F) | 1
+        w = self.width
+        return min(self._table[j][(h1 + j * h2) % w] for j in range(self.depth))
 
     def halve_all(self) -> None:
         for row in self._table:

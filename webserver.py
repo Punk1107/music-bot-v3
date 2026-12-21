@@ -19,9 +19,10 @@ import hmac
 import json
 import logging
 import time
-from collections import defaultdict, deque
+from collections import OrderedDict, deque
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Optional
+from urllib.parse import urlparse
 
 from aiohttp import web
 import aiohttp
@@ -208,19 +209,23 @@ _DASHBOARD_HTML = """\
 # ── IP Rate Limiting ──────────────────────────────────────────────────────────
 
 class _IPRateLimiter:
-    def __init__(self, max_req: int = 60, window: float = 60.0) -> None:
+    def __init__(self, max_req: int = 60, window: float = 60.0, max_ips: int = 4096) -> None:
         self.max_req = max_req
         self.window  = window
-        self._hits: dict[str, deque[float]] = defaultdict(deque)
+        self.max_ips = max_ips
+        self._hits: OrderedDict[str, deque[float]] = OrderedDict()
 
     def check(self, ip: str) -> bool:
         """Return True if allowed, False if rate-limited."""
         now = time.monotonic()
-        if len(self._hits) > 1024 and ip not in self._hits:
-            stale = [k for k, v in self._hits.items() if not v or (now - v[-1]) > self.window]
-            for sk in stale[:512]:
-                self._hits.pop(sk, None)
-        dq = self._hits[ip]
+        dq = self._hits.get(ip)
+        if dq is None:
+            while len(self._hits) >= self.max_ips:
+                self._hits.popitem(last=False)
+            dq = deque()
+            self._hits[ip] = dq
+        else:
+            self._hits.move_to_end(ip)
         while dq and now - dq[0] > self.window:
             dq.popleft()
         if len(dq) >= self.max_req:
@@ -278,7 +283,6 @@ class WebServer:
         if not config.API_SECRET:
             resp.headers["Access-Control-Allow-Origin"] = "*"
         elif origin:
-            from urllib.parse import urlparse
             parsed = urlparse(origin)
             if parsed.scheme in ("http", "https") and parsed.hostname in ("localhost", "127.0.0.1"):
                 resp.headers["Access-Control-Allow-Origin"] = origin
@@ -380,12 +384,12 @@ class WebServer:
                     chunk = await asyncio.wait_for(q.get(), timeout=15.0)
                 except asyncio.TimeoutError:
                     # Send 20ms silent keepalive frame so browser/VLC does not time out
-                    await resp.write(b"\x00" * 3840)
+                    await asyncio.wait_for(resp.write(b"\x00" * 3840), timeout=5.0)
                     continue
                 if not chunk:
                     break
-                await resp.write(chunk)
-        except (ConnectionResetError, asyncio.CancelledError):
+                await asyncio.wait_for(resp.write(chunk), timeout=5.0)
+        except (ConnectionResetError, asyncio.CancelledError, asyncio.TimeoutError):
             pass
         finally:
             bc.unsubscribe(q)
@@ -548,12 +552,16 @@ class WebServer:
                     continue
                 try:
                     stats = await self._build_stats()
-                    dead  = set()
-                    for ws in list(self._ws_clients):
+                    payload = json.dumps(stats, separators=(",", ":"))
+                    dead: set[web.WebSocketResponse] = set()
+
+                    async def _push_one(ws: web.WebSocketResponse) -> None:
                         try:
-                            await ws.send_json(stats)
+                            await asyncio.wait_for(ws.send_str(payload), timeout=2.0)
                         except Exception:
                             dead.add(ws)
+
+                    await asyncio.gather(*(_push_one(ws) for ws in list(self._ws_clients)))
                     for ws in dead:
                         try:
                             await ws.close()
