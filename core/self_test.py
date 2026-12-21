@@ -261,7 +261,9 @@ async def _check_voice_latency(bot: "MusicBot") -> CheckResult:
     """Report Discord WebSocket latency (heartbeat round-trip)."""
     t0 = time.monotonic()
     try:
-        ws_ms = bot.latency * 1000 if bot.latency else None
+        import math
+        raw_lat = bot.latency
+        ws_ms = (raw_lat * 1000) if (raw_lat is not None and math.isfinite(raw_lat) and raw_lat >= 0) else None
         latency = time.monotonic() - t0
         if ws_ms is None:
             return CheckResult("Voice/WS Latency", True, "Not yet connected (pre-ready)", latency)

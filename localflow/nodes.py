@@ -418,23 +418,40 @@ async def execute_node(
 
     # 8.11 RateLimit / TokenBucket / Delay
     if nt == "TokenBucket":
+        if dry_run:
+            return {"allowed": True, "data": input_data, "simulated": True}, "true"
         key = str(params.get("key", f"g:{guild_id}"))
         allowed = hub.rate_limiter.allow(key, cost=float(params.get("cost", 1.0)))
         return {"allowed": allowed, "data": input_data}, ("true" if allowed else "false")
 
     # 8.31 CEP Window Aggregator
     if nt == "CEPWindow":
+        stream_key = str(params.get("stream_key", f"g:{guild_id}"))
+        mode = str(params.get("mode", "sliding"))
+        threshold = int(params.get("threshold", 3))
+        if dry_run:
+            trig = 1 >= threshold
+            return {
+                "stream_key": stream_key,
+                "mode": mode,
+                "count": 1,
+                "triggered": trig,
+                "values": [input_data],
+                "simulated": True,
+            }, ("true" if trig else "false")
         res = hub.cep.push_and_evaluate(
-            stream_key=str(params.get("stream_key", f"g:{guild_id}")),
+            stream_key=stream_key,
             value=input_data,
-            window_mode=str(params.get("mode", "sliding")),
+            window_mode=mode,
             window_seconds=float(params.get("window_seconds", 120.0)),
-            threshold_count=int(params.get("threshold", 3)),
+            threshold_count=threshold,
         )
         return res, ("true" if res["triggered"] else "false")
 
     # 8.35 Idempotency Guard
     if nt == "IdempotencyGuard":
+        if dry_run:
+            return {"unique": True, "data": input_data, "simulated": True}, "true"
         ev_key = str(SafeExpressionEvaluator.render_template(params.get("event_key", "default"), eval_ctx))
         ok = hub.idempotency.check_and_mark(
             str(ctx.get("meta", {}).get("flow_id", "flow")),

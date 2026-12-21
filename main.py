@@ -1181,6 +1181,14 @@ class MusicBot(commands.Bot):
                     except Exception:
                         pass
                     return
+            if qperm == "verified":
+                has_role = any(r.id != guild.id for r in message.author.roles)
+                if not has_role:
+                    try:
+                        await message.channel.send(f"❌ {t('error.dj_required', locale)}", delete_after=8)
+                    except Exception:
+                        pass
+                    return
         if len(player) >= config.MAX_QUEUE_SIZE:
             try:
                 await message.channel.send(
@@ -1631,6 +1639,20 @@ class MusicBot(commands.Bot):
                     track = sr_tracks[0] if sr_tracks else None
                 elif hasattr(self, "youtube") and self.youtube.is_youtube_url(query):
                     track = await self.yt_breaker.call(self.youtube.get_track, query)
+                elif query.startswith(("http://", "https://")):
+                    from core.validator import validate_url
+                    is_safe_url, _ = await validate_url(query, getattr(self, "http_session", None))
+                    if is_safe_url:
+                        from models.track import Track
+                        track = Track(
+                            title=query[:60],
+                            url=query,
+                            duration=0,
+                            uploader="Scheduled Task",
+                            stream_url_cache=query,
+                        )
+                    else:
+                        track = None
                 elif hasattr(self, "youtube"):
                     results = await self.yt_breaker.call(self.youtube.search, query, 1)
                     track = results[0] if results else None

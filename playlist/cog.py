@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import random
 from typing import TYPE_CHECKING, Any, Optional
 
@@ -280,7 +281,14 @@ class PlaylistCog(commands.Cog, name="Playlist"):
                     await vc.disconnect(force=True)
                 except Exception:
                     pass
-            vc = await channel.connect(self_deaf=True)
+            try:
+                vc = await channel.connect(timeout=10.0, self_deaf=True)
+            except (asyncio.TimeoutError, discord.ClientException, discord.Forbidden) as exc:
+                await interaction.followup.send(
+                    embed=error_embed("Connection Failed", f"Could not connect to voice channel: {exc}"),
+                    ephemeral=True,
+                )
+                return
         elif vc.channel and vc.channel != channel:
             ch_name = getattr(vc.channel, "name", "voice")
             await interaction.followup.send(

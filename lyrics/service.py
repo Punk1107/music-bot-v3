@@ -137,7 +137,8 @@ def _extract_subtitle_metadata(video_url: str) -> dict:
     """
     try:
         ydl_cls: Any = yt_dlp.YoutubeDL
-        with ydl_cls(_SUBTITLE_OPTS) as ydl:
+        import copy
+        with ydl_cls(copy.deepcopy(_SUBTITLE_OPTS)) as ydl:
             info = ydl.extract_info(video_url, download=False)
             if not info:
                 return {}

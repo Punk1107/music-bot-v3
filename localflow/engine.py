@@ -46,6 +46,8 @@ def topological_sort_kahn(bp: WorkflowBlueprint) -> Tuple[List[str], List[List[s
     """
     node_ids = [n.id for n in bp.nodes]
     in_deg: Dict[str, int] = {nid: 0 for nid in node_ids}
+    if len(in_deg) != len(node_ids):
+        raise ValueError("Workflow graph contains duplicate node IDs")
     adj: Dict[str, List[str]] = {nid: [] for nid in node_ids}
 
     for edge in bp.edges:

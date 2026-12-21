@@ -240,6 +240,8 @@ class MusicCog(commands.Cog, name="Music"):
                     lst.insert(0, dup)
                     from collections import deque
                     player._queue = deque(lst)
+                    player._queue_dirty = True
+            player.cancel_prefetch()
             await interaction.followup.send(
                 embed=info_embed(
                     t("title.moved_front", locale),
@@ -954,8 +956,12 @@ class MusicCog(commands.Cog, name="Music"):
         if dup_result == "blocked":
             return
         if dup_result == "moved_front":
-            # Already moved, trigger playback if not playing
+            # Already moved, persist reordered queue & trigger playback if not playing
             player = self.bot.get_player(interaction.guild_id)
+            if vc and vc.channel and hasattr(self.bot, "db") and hasattr(self.bot.db, "save_queue"):
+                self.bot.track_task(self.bot.db.save_queue(interaction.guild_id, vc.channel.id, player.queue))
+            if hasattr(self.bot, "update_clean_board"):
+                self.bot.track_task(self.bot.update_clean_board(interaction.guild_id))
             if not vc.is_playing() and not vc.is_paused():
                 await self._play_next(interaction.guild_id)
             return
@@ -1501,7 +1507,7 @@ class MusicCog(commands.Cog, name="Music"):
                 )
                 return
             cfg = await self.bot.db.get_server_config(interaction.guild_id)
-            if not self._is_dj_or_admin(interaction, cfg):
+            if cfg.dj_role_id and not self._is_dj_or_admin(interaction, cfg):
                 await interaction.followup.send(
                     embed=error_embed("DJ Required", t("error.dj_required", locale)), ephemeral=True
                 )
@@ -1548,7 +1554,7 @@ class MusicCog(commands.Cog, name="Music"):
                 )
                 return
             cfg = await self.bot.db.get_server_config(interaction.guild_id)
-            if not self._is_dj_or_admin(interaction, cfg):
+            if cfg.dj_role_id and not self._is_dj_or_admin(interaction, cfg):
                 await interaction.followup.send(
                     embed=error_embed("DJ Required", t("error.dj_required", locale)), ephemeral=True
                 )

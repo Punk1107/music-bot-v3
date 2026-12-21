@@ -2520,12 +2520,12 @@ class DatabaseManager:
             async with self._sqlite_connect() as conn:
                 await conn.execute(
                     """
-                    INSERT INTO scheduled_tasks (
-                        guild_id, voice_channel_id, text_channel_id, user_id,
+                    INSERT OR REPLACE INTO scheduled_tasks (
+                        id, guild_id, voice_channel_id, text_channel_id, user_id,
                         scheduled_time, days_of_week, query, is_active
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, 1)
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)
                     """,
-                    (guild_id, voice_channel_id, text_channel_id, user_id, scheduled_time, clean_days, clean_query),
+                    (new_id, guild_id, voice_channel_id, text_channel_id, user_id, scheduled_time, clean_days, clean_query),
                 )
                 await conn.commit()
             return new_id
