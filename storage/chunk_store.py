@@ -196,6 +196,8 @@ class LocalMediaLibrary:
         self.library_dir = Path(library_dir)
         self.library_dir.mkdir(parents=True, exist_ok=True)
         self.chunk_store = chunk_store or RabinKarpChunkStore(self.library_dir.parent / "chunks")
+        # Cache parsed tags by (filename, mtime_ns, size_bytes) to avoid re-reading disk on every list_items()
+        self._meta_cache: Dict[tuple[str, int, int], dict] = {}
 
     @staticmethod
     def sanitize_filename(name: str) -> str:
@@ -237,22 +239,73 @@ class LocalMediaLibrary:
             "metadata": meta_dict,
         }
 
+    def save_uploaded_file(self, filename: str, tmp_path: str, total_bytes: int) -> dict:
+        """Move a streamed temp file into `data/library/` atomically without loading huge files into RAM."""
+        import os
+        safe = self.sanitize_filename(filename)
+        ext = Path(safe).suffix.lower()
+        if ext not in _ALLOWED_MEDIA_EXTS:
+            return {"success": False, "error": f"Unsupported media format '{ext}'"}
+
+        dest = self.library_dir / safe
+        os.replace(tmp_path, dest)
+
+        # Only run in-RAM Rabin-Karp chunk indexing for files <= 32 MiB to bound peak memory
+        dedup_ratio = 1.0
+        if total_bytes <= 32 * 1024 * 1024:
+            dedup = self.chunk_store.store_bytes(safe, dest.read_bytes())
+            dedup_ratio = dedup.dedup_ratio
+
+        meta_dict: Dict[str, object] = {}
+        if ext == ".cue":
+            entries = parse_cue_sheet(dest.read_text(encoding="utf-8", errors="ignore"), base_dir=self.library_dir)
+            meta_dict = {"cue_tracks": len(entries)}
+        else:
+            tags = parse_audio_tags(dest)
+            meta_dict = {
+                "title": tags.title,
+                "artist": tags.artist,
+                "album": tags.album,
+                "duration": tags.duration_seconds,
+                "format": tags.format_name,
+            }
+
+        return {
+            "success": True,
+            "filename": safe,
+            "path": str(dest),
+            "bytes": total_bytes,
+            "dedup_ratio": dedup_ratio,
+            "metadata": meta_dict,
+        }
+
     def list_items(self) -> List[dict]:
-        """List all media & CUE files stored in `data/library/`."""
+        """List all media & CUE files stored in `data/library/` (mtime-cached tag metadata)."""
         items: List[dict] = []
         if not self.library_dir.exists():
             return items
+        seen_keys: set[tuple[str, int, int]] = set()
         for p in sorted(self.library_dir.iterdir()):
             if p.is_file() and p.suffix.lower() in _ALLOWED_MEDIA_EXTS:
-                tags = parse_audio_tags(p) if p.suffix.lower() != ".cue" else None
-                items.append({
-                    "filename": p.name,
-                    "size_bytes": p.stat().st_size,
-                    "ext": p.suffix.lower(),
-                    "title": tags.title if tags else p.stem,
-                    "artist": tags.artist if tags else "",
-                    "duration": tags.duration_seconds if tags else 0,
-                })
+                st = p.stat()
+                ckey = (p.name, st.st_mtime_ns, st.st_size)
+                seen_keys.add(ckey)
+                cached = self._meta_cache.get(ckey)
+                if cached is None:
+                    tags = parse_audio_tags(p) if p.suffix.lower() != ".cue" else None
+                    cached = {
+                        "filename": p.name,
+                        "size_bytes": st.st_size,
+                        "ext": p.suffix.lower(),
+                        "title": tags.title if tags else p.stem,
+                        "artist": tags.artist if tags else "",
+                        "duration": tags.duration_seconds if tags else 0,
+                    }
+                    self._meta_cache[ckey] = cached
+                items.append(dict(cached))
+        if len(self._meta_cache) > len(seen_keys) + 64:
+            for stale_k in [k for k in self._meta_cache if k not in seen_keys]:
+                self._meta_cache.pop(stale_k, None)
         return items
 
     def resolve_tracks(self, filename_or_query: str) -> List[Track]:

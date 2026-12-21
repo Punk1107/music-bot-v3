@@ -520,7 +520,7 @@ class MemoryLeakDetector:
         self._history: list[_MemSnapshot] = []
         self._history_size = history_size
 
-    def _take_snapshot(self) -> _MemSnapshot:
+    def _take_snapshot(self, include_top_types: bool = True) -> _MemSnapshot:
         rss_mb, vms_mb = read_process_memory_mb()
 
         try:
@@ -528,15 +528,23 @@ class MemoryLeakDetector:
         except RuntimeError:
             task_count = 0
 
-        gc_objs = gc.get_objects()
+        if include_top_types:
+            gc_objs = gc.get_objects()
+            gc_count = len(gc_objs)
+            top_types = dict(Counter(type(o).__name__ for o in gc_objs).most_common(8))
+        else:
+            # Lightweight O(1) count on normal ticks — avoids 150-500ms event-loop freeze
+            gc_count = sum(gc.get_count())
+            top_types = {}
+
         return _MemSnapshot(
             ts           = time.monotonic(),
             rss_mb       = rss_mb,
             vms_mb       = vms_mb,
             thread_count = threading.active_count(),
             task_count   = task_count,
-            gc_objects   = len(gc_objs),
-            top_types    = dict(Counter(type(o).__name__ for o in gc_objs).most_common(8)),
+            gc_objects   = gc_count,
+            top_types    = top_types,
             top_allocations = [f"{s.traceback[0].filename}:{s.traceback[0].lineno} ({s.size/1024:.1f}KB)" for s in tracemalloc.take_snapshot().statistics("lineno")[:3] if s.traceback] if tracemalloc.is_tracing() else [],
         )
 
@@ -547,7 +555,7 @@ class MemoryLeakDetector:
         *extra_stats* is an optional dict of {"label": value} pairs appended to the log.
         Returns the current snapshot.
         """
-        snap = self._take_snapshot()
+        snap = self._take_snapshot(include_top_types=False)
         self._history.append(snap)
         if len(self._history) > self._history_size:
             self._history.pop(0)

@@ -100,7 +100,7 @@ class SpotifyExtractor:
     # ── API requests ─────────────────────────────────────────────────────────
 
     async def _api_get(
-        self, session: aiohttp.ClientSession, endpoint: str
+        self, session: aiohttp.ClientSession, endpoint: str, *, _retry: bool = True
     ) -> Optional[dict]:
         token = await self._get_token(session)
         if not token:
@@ -111,9 +111,13 @@ class SpotifyExtractor:
                 headers={"Authorization": f"Bearer {token}"},
                 timeout=aiohttp.ClientTimeout(total=15),
             ) as resp:
-                if resp.status == 401:
+                if resp.status == 401 and _retry:
                     await self._invalidate_token()
-                    return None
+                    return await self._api_get(session, endpoint, _retry=False)
+                if resp.status == 429 and _retry:
+                    retry_after = min(5.0, max(0.5, float(resp.headers.get("Retry-After", "1"))))
+                    await asyncio.sleep(retry_after)
+                    return await self._api_get(session, endpoint, _retry=False)
                 if not resp.ok:
                     logger.warning("Spotify API %s returned %d", endpoint, resp.status)
                     return None

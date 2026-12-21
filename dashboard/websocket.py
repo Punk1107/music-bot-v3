@@ -43,6 +43,8 @@ def _safe_float(val: Any, default: float) -> float:
 class DashboardWebSocketManager:
     """Manages WebSocket connections and message routing for the local dashboard."""
 
+    MAX_WS_CLIENTS = 128
+
     def __init__(self, service: "DashboardService") -> None:
         self.service = service
         self._clients: set[web.WebSocketResponse] = set()
@@ -61,6 +63,10 @@ class DashboardWebSocketManager:
         """Close all connections and stop the sync task."""
         if self._push_task:
             self._push_task.cancel()
+            try:
+                await self._push_task
+            except (asyncio.CancelledError, Exception):
+                pass
             self._push_task = None
 
         for ws in list(self._clients):
@@ -73,7 +79,9 @@ class DashboardWebSocketManager:
 
     async def handle_connection(self, request: web.Request) -> web.WebSocketResponse:
         """Handle incoming WebSocket connection from web dashboard."""
-        ws = web.WebSocketResponse(heartbeat=25.0)
+        if len(self._clients) >= self.MAX_WS_CLIENTS:
+            raise web.HTTPServiceUnavailable(text="Too many WebSocket connections")
+        ws = web.WebSocketResponse(heartbeat=25.0, max_msg_size=65536)
         await ws.prepare(request)
 
         self._clients.add(ws)
@@ -279,28 +287,39 @@ class DashboardWebSocketManager:
 
     async def broadcast_guild_state(self, guild_id: int, state: dict) -> None:
         """Broadcast state update to all clients viewing this guild or in broad view."""
+        targets = [
+            ws for ws in list(self._clients)
+            if self._client_guilds.get(ws) in (None, guild_id)
+        ]
+        if not targets:
+            return
         msg = {
             "type": "guild_state",
             "guild_id": str(guild_id),
             "data": state,
         }
+        payload = json.dumps(msg, separators=(",", ":"))
         dead: set[web.WebSocketResponse] = set()
-        for ws in list(self._clients):
-            sub_gid = self._client_guilds.get(ws)
-            # Send if client is viewing this guild or hasn't selected one
-            if sub_gid is None or sub_gid == guild_id:
-                try:
-                    await ws.send_json(msg)
-                except Exception:
-                    dead.add(ws)
 
-        self._clients -= dead
-        for ws in dead:
-            self._client_guilds.pop(ws, None)
+        async def _send_one(ws: web.WebSocketResponse) -> None:
             try:
-                await ws.close()
+                if isinstance(ws, web.WebSocketResponse):
+                    await asyncio.wait_for(ws.send_str(payload), timeout=2.0)
+                else:
+                    await asyncio.wait_for(ws.send_json(msg), timeout=2.0)
             except Exception:
-                pass
+                dead.add(ws)
+
+        await asyncio.gather(*(_send_one(ws) for ws in targets))
+
+        if dead:
+            self._clients -= dead
+            for ws in dead:
+                self._client_guilds.pop(ws, None)
+                try:
+                    await ws.close()
+                except Exception:
+                    pass
 
     async def _sync_loop(self) -> None:
         """Periodic loop (every 3s) pushing elapsed progress to active sessions."""

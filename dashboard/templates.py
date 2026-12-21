@@ -10,13 +10,20 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Optional
+
+
+_TEMPLATE_CACHE_KEY: Optional[tuple] = None
+_TEMPLATE_CACHE_HTML: str = ""
 
 
 def render_dashboard_html(port: int = 8080, api_secret: str = "") -> str:
     """
     Render dashboard HTML.
     Loads templates/index.html and inlines static CSS and JS for 100% self-contained offline delivery.
+    Caches the assembled HTML keyed by asset mtimes + (port, api_secret).
     """
+    global _TEMPLATE_CACHE_KEY, _TEMPLATE_CACHE_HTML
     base_dir = Path(__file__).parent
     index_path = base_dir / "templates" / "index.html"
     css_path = base_dir / "static" / "css" / "dashboard.css"
@@ -26,6 +33,12 @@ def render_dashboard_html(port: int = 8080, api_secret: str = "") -> str:
     v3_vis_path = base_dir / "static" / "js" / "visuals_v3.js"
     v3_studio_path = base_dir / "static" / "js" / "studio_v3.js"
     lf_path = base_dir / "static" / "js" / "localflow_editor.js"
+
+    asset_paths = (index_path, css_path, vis_path, eq_path, app_path, v3_vis_path, v3_studio_path, lf_path)
+    mtimes = tuple(p.stat().st_mtime_ns if p.exists() else 0 for p in asset_paths)
+    cache_key = (int(port), str(api_secret), mtimes)
+    if _TEMPLATE_CACHE_KEY == cache_key and _TEMPLATE_CACHE_HTML:
+        return _TEMPLATE_CACHE_HTML
 
     html = index_path.read_text(encoding="utf-8")
     css = css_path.read_text(encoding="utf-8") if css_path.exists() else ""
@@ -71,4 +84,6 @@ def render_dashboard_html(port: int = 8080, api_secret: str = "") -> str:
         html = html.replace('<script src="../static/js/app.js"></script>', bundle_js)
         html = html.replace('<script src="/static/js/app.js"></script>', bundle_js)
 
+    _TEMPLATE_CACHE_KEY = cache_key
+    _TEMPLATE_CACHE_HTML = html
     return html

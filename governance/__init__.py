@@ -56,6 +56,10 @@ class GovernanceHub:
             self._guilds[guild_id] = GuildGovernanceState(guild_id)
         return self._guilds[guild_id]
 
+    def remove_guild(self, guild_id: int) -> None:
+        """Drop per-guild governance, RBAC, and audit memory when leaving a server."""
+        self._guilds.pop(guild_id, None)
+
     async def record_audit(
         self,
         guild_id: int,

@@ -14,6 +14,7 @@ Drives `PsychoacousticPCMTransformer`'s exponential attack/release envelope
 from __future__ import annotations
 
 import asyncio
+import inspect
 import logging
 import time
 from typing import TYPE_CHECKING, Optional
@@ -37,6 +38,8 @@ class VoiceDucker:
         self._manual_talkover_until: dict[int, float] = {}
         # (guild_id, user_id) -> monotonic generation counter to prevent out-of-order DB auth races
         self._speaking_gen: dict[tuple[int, int], int] = {}
+        # (guild_id, user_id) -> (is_dj, monotonic_expires_at) 30s auth cache
+        self._dj_auth_cache: dict[tuple[int, int], tuple[bool, float]] = {}
 
     def is_speaking(self, guild_id: int) -> bool:
         """Return True if an authorized DJ is currently speaking or talkover is active."""
@@ -62,6 +65,11 @@ class VoiceDucker:
         for key in list(self._speaking_gen.keys()):
             if key[0] == guild_id:
                 self._speaking_gen[key] = self._speaking_gen.get(key, 0) + 1
+        if len(self._speaking_gen) > 2048:
+            for stale_k in list(self._speaking_gen.keys())[:512]:
+                self._speaking_gen.pop(stale_k, None)
+        for key in [k for k in self._dj_auth_cache if k[0] == guild_id]:
+            self._dj_auth_cache.pop(key, None)
 
     async def _is_authorized_dj(self, member: discord.Member) -> bool:
         if member.bot:
@@ -69,14 +77,24 @@ class VoiceDucker:
         perms = getattr(member, "guild_permissions", None)
         if perms and getattr(perms, "administrator", False):
             return True
+        cache_key = (member.guild.id, member.id)
+        now = time.monotonic()
+        cached = self._dj_auth_cache.get(cache_key)
+        if cached is not None and cached[1] > now:
+            return cached[0]
         try:
             cfg = await self.bot.db.get_server_config(member.guild.id)
             dj_role_id = getattr(cfg, "dj_role_id", None)
             if not dj_role_id:
-                return True
-            return any(r.id == dj_role_id for r in getattr(member, "roles", []))
+                res = True
+            else:
+                res = any(r.id == dj_role_id for r in getattr(member, "roles", []))
         except Exception:
-            return True
+            res = True
+        if len(self._dj_auth_cache) >= 2048:
+            self._dj_auth_cache.pop(next(iter(self._dj_auth_cache)), None)
+        self._dj_auth_cache[cache_key] = (res, now + 30.0)
+        return res
 
     def set_user_speaking(self, guild_id: int, user_id: int, speaking: bool) -> None:
         """Directly update speaking bitflag for a verified DJ user."""
@@ -174,7 +192,6 @@ class VoiceDucker:
                                     )
             except Exception:
                 pass
-            import inspect
             res = orig_received(msg)
             if inspect.isawaitable(res):
                 await res

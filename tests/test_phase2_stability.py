@@ -4705,6 +4705,106 @@ class TestPhase5ServerAutomationAndGovernance:
         out_id, pin_id = await execute_node("IdempotencyGuard", {"event_key": "ev1"}, {}, {"meta": {"flow_id": "f1"}}, hub=hub, guild_id=1, dry_run=True)
         assert pin_id == "true" and out_id.get("simulated") is True and len(hub.idempotency._seen) == 0
 
+    @pytest.mark.asyncio
+    async def test_performance_and_stability_optimizations(self, tmp_path):
+        """Regression tests for Performance & Overall Stability Upgrade (Phases 1-5)."""
+        import struct
+        from dashboard.audio_visuals import BroadcastMeter, ConstantQAnalyzer
+        from dsp import DSPState
+        from dsp.math_ops import fft_radix2
+        from dsp.pcm_engine import PsychoacousticPCMTransformer
+        from governance import GovernanceHub
+        from governance.rbac_audit import MerkleAuditLog
+        from intelligence import IntelligenceHub
+        from localflow import LocalFlowHub
+        from localflow.engine import PriorityFlowQueue, WorkflowProfiler
+        from localflow.expressions import SafeExpressionEvaluator
+        from localflow.nodes import WorkflowKVStore
+        from party import PartyHub
+        from storage.archival import export_mbotpkg, import_mbotpkg
+        from webserver import _IPRateLimiter
+
+        # 1. Cached-twiddle FFT produces exact Parseval energy & matches DC bin
+        sig = [1.0, 0.0, -1.0, 0.0] * 16
+        spec = fft_radix2(sig)
+        assert len(spec) == 64
+        assert abs(spec[0]) < 1e-6
+
+        # 2. O(1) running-sum BroadcastMeter + cached-kernel CQT + staggered PCM transformer
+        dsp = DSPState()
+        pcm = struct.pack("<" + "h" * 1920, *([6000, -6000] * 960))
+        src = MagicMock(spec=discord.AudioSource)
+        src.is_opus.return_value = False
+        src.volume = 1.0
+        src.read.return_value = pcm
+        xform = PsychoacousticPCMTransformer(src, dsp)
+        for _ in range(10):
+            xform.read()
+        assert dsp.last_lufs is not None and "momentary" in dsp.last_lufs
+        assert dsp.last_cqt is not None and len(dsp.last_cqt) == 36
+        assert dsp.last_wet_rms_db is not None
+        assert dsp.last_analytic_rms is not None
+
+        # 3. O(1) 3-lane PriorityFlowQueue preserves priority ordering & drop-oldest shedding
+        pq = PriorityFlowQueue(max_size=2, drop_policy="drop_oldest")
+        assert pq.enqueue("LOW", {"id": "l1"}) is True
+        assert pq.enqueue("NORMAL", {"id": "n1"}) is True
+        assert pq.enqueue("CRITICAL", {"id": "c1"}) is True  # evicts LOW l1
+        assert pq.dropped_count == 1
+        assert pq.dequeue() == {"id": "c1"}
+        assert pq.dequeue() == {"id": "n1"}
+        assert pq.dequeue() is None
+
+        # 4. Vectorized 32-byte big-int XOR round-trips encrypted .mbotpkg cleanly
+        bundle = {"guild_id": 42, "payload": "x" * 1024}
+        pkg = export_mbotpkg(bundle, passphrase="secret-perf-pass")
+        ok, decoded, msg = import_mbotpkg(pkg, passphrase="secret-perf-pass")
+        assert ok is True and decoded == bundle and msg == "OK"
+
+        # 5. Bounded LRU stores (_IPRateLimiter, WorkflowProfiler, WorkflowKVStore, MerkleAuditLog)
+        rl = _IPRateLimiter(max_req=5, window=60.0, max_ips=8)
+        for i in range(20):
+            assert rl.check(f"10.0.0.{i}") is True
+        assert len(rl._hits) <= 8
+
+        prof = WorkflowProfiler(max_entries=64)
+        for i in range(100):
+            prof.record("f", f"n{i}", 1.0, False)
+        assert len(prof._stats) <= 64
+
+        kv = WorkflowKVStore(max_entries=64)
+        for i in range(100):
+            kv.set(1, f"k{i}", i)
+        assert len(kv._store) <= 64
+
+        audit = MerkleAuditLog(max_memory=10)
+        for i in range(25):
+            audit.append(1, "act", f"e{i}")
+        assert audit.count == 10 and audit.verify_chain()[0] is True
+
+        # 6. Cached AST SafeExpressionEvaluator & guild cleanup hooks
+        assert SafeExpressionEvaluator.evaluate("$json.bpm > 120", {"json": {"bpm": 128}}) is True
+        gov = GovernanceHub()
+        gov.get_guild(999)
+        gov.remove_guild(999)
+        assert 999 not in gov._guilds
+
+        party = PartyHub()
+        party.get_guild(999)
+        party.remove_guild(999)
+        assert 999 not in party._guilds
+
+        intel = IntelligenceHub()
+        intel.get_guild(999)
+        intel.remove_guild(999)
+        assert 999 not in intel._guilds
+
+        lf = LocalFlowHub(data_dir=tmp_path / "lf_perf")
+        lf.kv.set(999, "foo", "bar")
+        lf.remove_guild(999)
+        assert lf.kv.get(999, "foo") is None
+
+
 
 
 

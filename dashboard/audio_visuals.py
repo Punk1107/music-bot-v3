@@ -259,6 +259,39 @@ def cqt_bin_labels(num_bins: int = 36, start_octave: int = 2) -> List[str]:
     return labels
 
 
+import functools
+import operator
+
+
+@functools.lru_cache(maxsize=8)
+def _build_cqt_kernels(
+    sample_rate: int,
+    f_min: float,
+    bins_per_octave: int,
+    num_bins: int,
+    max_window: int,
+) -> tuple[tuple[int, tuple[float, ...], tuple[float, ...]], ...]:
+    q_factor = 1.0 / ((2.0 ** (1.0 / float(bins_per_octave))) - 1.0)
+    freqs = cqt_bin_frequencies(f_min, bins_per_octave, num_bins)
+    kernels: list[tuple[int, tuple[float, ...], tuple[float, ...]]] = []
+    for fk in freqs:
+        n_ideal = int(round((q_factor * sample_rate) / fk))
+        n_k = max(16, min(max_window, n_ideal))
+        omega = (math.tau * fk) / float(sample_rate)
+        inv_n = 1.0 / float(n_k)
+        denom = max(1, n_k - 1)
+        cos_tab: list[float] = []
+        sin_tab: list[float] = []
+        for n in range(n_k):
+            w = 0.5 * (1.0 - math.cos(math.tau * n / denom))
+            angle = omega * n
+            scale = w * inv_n
+            cos_tab.append(scale * math.cos(angle))
+            sin_tab.append(-scale * math.sin(angle))
+        kernels.append((n_k, tuple(cos_tab), tuple(sin_tab)))
+    return tuple(kernels)
+
+
 class ConstantQAnalyzer:
     """
     Precomputed pure-Python Constant-Q Transform (CQT) spectrum analyzer:
@@ -282,25 +315,8 @@ class ConstantQAnalyzer:
         self.q_factor = 1.0 / ((2.0 ** (1.0 / float(bins_per_octave))) - 1.0)
         self.frequencies = cqt_bin_frequencies(f_min, bins_per_octave, num_bins)
         self.labels = cqt_bin_labels(num_bins)
-
-        # Precompute Hann-windowed cosine/sine kernels for fast real-time evaluation
-        self._kernels: list[Tuple[int, list[float], list[float]]] = []
-        for fk in self.frequencies:
-            # Effective window length bounded by max_window for real-time 20ms-50ms frames
-            n_ideal = int(round((self.q_factor * sample_rate) / fk))
-            n_k = max(16, min(max_window, n_ideal))
-            omega = (math.tau * fk) / float(sample_rate)
-            inv_n = 1.0 / float(n_k)
-            cos_tab: list[float] = []
-            sin_tab: list[float] = []
-            denom = max(1, n_k - 1)
-            for n in range(n_k):
-                w = 0.5 * (1.0 - math.cos(math.tau * n / denom))  # Hann window W_k[n]
-                angle = omega * n
-                scale = w * inv_n
-                cos_tab.append(scale * math.cos(angle))
-                sin_tab.append(-scale * math.sin(angle))
-            self._kernels.append((n_k, cos_tab, sin_tab))
+        # Share immutable precomputed kernels across tracks/reloads
+        self._kernels = _build_cqt_kernels(sample_rate, f_min, bins_per_octave, num_bins, max_window)
 
     def compute(self, mono_samples: Sequence[float]) -> List[float]:
         """Compute normalized CQT magnitudes in [0.0, 1.0] for each musical semitone bin."""
@@ -308,18 +324,22 @@ class ConstantQAnalyzer:
         if total < 16:
             return [0.0] * self.num_bins
 
+        mul = operator.mul
+        slice_cache: dict[int, Sequence[float]] = {}
         mags: list[float] = []
         for n_k, cos_tab, sin_tab in self._kernels:
-            length = min(n_k, total)
-            re_acc = 0.0
-            im_acc = 0.0
-            offset = total - length
-            for n in range(length):
-                x_n = mono_samples[offset + n]
-                re_acc += x_n * cos_tab[n]
-                im_acc += x_n * sin_tab[n]
+            length = n_k if n_k <= total else total
+            window = slice_cache.get(length)
+            if window is None:
+                window = mono_samples[total - length :]
+                slice_cache[length] = window
+            if length == n_k:
+                re_acc = sum(map(mul, window, cos_tab))
+                im_acc = sum(map(mul, window, sin_tab))
+            else:
+                re_acc = sum(map(mul, window, cos_tab[:length]))
+                im_acc = sum(map(mul, window, sin_tab[:length]))
             mag = math.hypot(re_acc, im_acc) * 4.0  # Compensate Hann window coherent gain
-            # Perceptual log compression -> [0, 1]
             db = 20.0 * math.log10(max(mag, 1e-6))
             norm = max(0.0, min(1.0, (db + 60.0) / 60.0))
             mags.append(round(norm, 4))
@@ -477,6 +497,8 @@ class BroadcastMeter:
         # ITU-R BS.1770 windows: 400 ms Momentary, 3.0 s Short-Term
         self._momentary_blocks: deque[float] = deque(maxlen=max(1, round(400 / step_ms)))
         self._short_term_blocks: deque[float] = deque(maxlen=max(1, round(3000 / step_ms)))
+        self._m_sum: float = 0.0
+        self._s_sum: float = 0.0
         self._integrated_sum: float = 0.0
         self._integrated_count: int = 0
         self._prev_l: float = 0.0
@@ -499,6 +521,8 @@ class BroadcastMeter:
     def reset(self) -> None:
         self._momentary_blocks.clear()
         self._short_term_blocks.clear()
+        self._m_sum = 0.0
+        self._s_sum = 0.0
         self._integrated_sum = 0.0
         self._integrated_count = 0
         self.momentary_lufs = -70.0
@@ -517,50 +541,60 @@ class BroadcastMeter:
 
         samples = array.array("h")
         samples.frombytes(pcm_bytes[:usable])
-        n_pairs = len(samples) // 2
+        return self.ingest_samples(samples)
+
+    def ingest_samples(self, samples: array.array) -> dict:
+        """Fast path accepting pre-unpacked stereo int16 array to avoid duplicate unpacks."""
+        n_total = (len(samples) // 2) * 2
+        n_pairs = n_total // 2
         if n_pairs == 0:
             return self.snapshot()
 
-        # 1st-order IIR high-pass / DC-blocker (f_c ≈ 38 Hz at 48 kHz; unity passband gain)
         alpha = 0.995
+        inv_scale = 1.0 / 32768.0
         prev_l = self._prev_l
         prev_r = self._prev_r
         hp_l = self._hp_l
         hp_r = self._hp_r
         sum_sq = 0.0
 
-        step = max(1, n_pairs // self._max_points)
-        pts: list[Tuple[float, float]] = []
-
-        for idx in range(0, n_pairs):
-            raw_l = samples[idx * 2] / 32768.0
-            raw_r = samples[idx * 2 + 1] / 32768.0
-
-            # 1st-order IIR high-pass: y[n] = alpha * (y[n-1] + x[n] - x[n-1])
+        for i in range(0, n_total, 2):
+            raw_l = samples[i] * inv_scale
+            raw_r = samples[i + 1] * inv_scale
             hp_l = alpha * (hp_l + raw_l - prev_l)
             hp_r = alpha * (hp_r + raw_r - prev_r)
             prev_l = raw_l
             prev_r = raw_r
-
-            # BS.1770 stereo sum: G_L = 1.0, G_R = 1.0
             sum_sq += (hp_l * hp_l) + (hp_r * hp_r)
-
-            if idx % step == 0 and len(pts) < self._max_points:
-                x = (raw_l - raw_r) * _INV_SQRT2
-                y = (raw_l + raw_r) * _INV_SQRT2
-                pts.append((round(x, 4), round(y, 4)))
 
         self._prev_l = prev_l
         self._prev_r = prev_r
         self._hp_l = hp_l
         self._hp_r = hp_r
 
-        block_ms = sum_sq / float(n_pairs)
-        self._momentary_blocks.append(block_ms)
-        self._short_term_blocks.append(block_ms)
+        step_samples = max(2, (n_pairs // self._max_points) * 2)
+        pts: list[Tuple[float, float]] = []
+        inv_s2 = inv_scale * _INV_SQRT2
+        for i in range(0, n_total, step_samples):
+            sl = samples[i]
+            sr = samples[i + 1]
+            pts.append((round((sl - sr) * inv_s2, 4), round((sl + sr) * inv_s2, 4)))
+            if len(pts) >= self._max_points:
+                break
 
-        m_ms = sum(self._momentary_blocks) / len(self._momentary_blocks)
-        s_ms = sum(self._short_term_blocks) / len(self._short_term_blocks)
+        block_ms = sum_sq / float(n_pairs)
+        if len(self._momentary_blocks) == self._momentary_blocks.maxlen:
+            self._m_sum -= self._momentary_blocks[0]
+        self._momentary_blocks.append(block_ms)
+        self._m_sum = max(0.0, self._m_sum + block_ms)
+
+        if len(self._short_term_blocks) == self._short_term_blocks.maxlen:
+            self._s_sum -= self._short_term_blocks[0]
+        self._short_term_blocks.append(block_ms)
+        self._s_sum = max(0.0, self._s_sum + block_ms)
+
+        m_ms = self._m_sum / len(self._momentary_blocks)
+        s_ms = self._s_sum / len(self._short_term_blocks)
 
         self.momentary_lufs = self._ms_to_lufs(m_ms)
         self.short_term_lufs = self._ms_to_lufs(s_ms)

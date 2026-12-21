@@ -68,9 +68,9 @@ _SEQUENCE_NUMBER = re.compile(r"^\d+[ \t]*$", re.MULTILINE)
 
 def _clean_text(raw: str) -> str:
     """Strip VTT inline tags and HTML entities from a text block."""
+    import html as _html
     text = _VTT_INLINE_TAGS.sub("", raw)
-    for pattern, replacement in _HTML_ENTITIES:
-        text = pattern.sub(replacement, text)
+    text = _html.unescape(text).replace("\xa0", " ")
     return text.strip()
 
 

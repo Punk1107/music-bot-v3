@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import array
 import cmath
+import functools
 import math
 from dataclasses import dataclass
 from typing import Iterable, Sequence
@@ -503,15 +504,10 @@ def _next_pow2(n: int) -> int:
     return p
 
 
-def fft_radix2(x: Sequence[complex | float]) -> list[complex]:
-    """Iterative Cooley-Tukey radix-2 FFT (zero-padded to next power of 2)."""
-    n_orig = len(x)
-    if n_orig == 0:
-        return []
-    n = _next_pow2(n_orig)
-    buf: list[complex] = [complex(v) for v in x] + [0j] * (n - n_orig)
-
-    # Bit-reversal permutation
+@functools.lru_cache(maxsize=16)
+def _fft_tables(n: int) -> tuple[tuple[int, ...], tuple[tuple[int, tuple[complex, ...]], ...]]:
+    """Precompute bit-reversal index map and per-stage twiddle factors for power-of-2 FFT size n."""
+    bitrev = list(range(n))
     j = 0
     for i in range(1, n):
         bit = n >> 1
@@ -520,22 +516,42 @@ def fft_radix2(x: Sequence[complex | float]) -> list[complex]:
             bit >>= 1
         j ^= bit
         if i < j:
-            buf[i], buf[j] = buf[j], buf[i]
+            bitrev[i], bitrev[j] = bitrev[j], bitrev[i]
 
+    stages: list[tuple[int, tuple[complex, ...]]] = []
     length = 2
     while length <= n:
+        half = length >> 1
         ang = -2.0 * math.pi / length
-        wlen = cmath.exp(1j * ang)
+        twiddles = tuple(cmath.exp(1j * ang * k) for k in range(half))
+        stages.append((length, twiddles))
+        length <<= 1
+    return tuple(bitrev), tuple(stages)
+
+
+def fft_radix2(x: Sequence[complex | float]) -> list[complex]:
+    """Iterative Cooley-Tukey radix-2 FFT (zero-padded to next power of 2) with cached twiddles."""
+    n_orig = len(x)
+    if n_orig == 0:
+        return []
+    n = _next_pow2(n_orig)
+    bitrev, stages = _fft_tables(n)
+
+    # Apply bit-reversal permutation directly during copy/zero-pad
+    buf: list[complex] = [0j] * n
+    for i in range(n):
+        src = bitrev[i]
+        if src < n_orig:
+            buf[i] = complex(x[src])
+
+    for length, twiddles in stages:
         half = length >> 1
         for i in range(0, n, length):
-            w = 1.0 + 0.0j
             for k in range(half):
                 u = buf[i + k]
-                v = buf[i + k + half] * w
+                v = buf[i + k + half] * twiddles[k]
                 buf[i + k] = u + v
                 buf[i + k + half] = u - v
-                w *= wlen
-        length <<= 1
     return buf
 
 

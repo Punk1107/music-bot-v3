@@ -42,6 +42,15 @@ class PartyHub:
             self._guilds[guild_id] = GuildPartyState(guild_id)
         return self._guilds[guild_id]
 
+    def remove_guild(self, guild_id: int) -> None:
+        """Stop active broadcaster and drop per-guild party state when leaving a server."""
+        st = self._guilds.pop(guild_id, None)
+        if st is not None:
+            try:
+                st.broadcaster.stop()
+            except Exception:
+                pass
+
 
 __all__ = [
     "GuildPartyState",

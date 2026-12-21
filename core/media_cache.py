@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from collections import OrderedDict
 from typing import Optional, TYPE_CHECKING
 
 import aiohttp
@@ -31,22 +32,24 @@ logger = logging.getLogger(__name__)
 
 # ── Configuration ─────────────────────────────────────────────────────────────
 
-THUMBNAIL_CACHE_TTL  = 3600.0   # 1 hour
-THUMBNAIL_CACHE_MAX  = 256      # max entries
-METADATA_CACHE_TTL   = 1800.0   # 30 minutes
-METADATA_CACHE_MAX   = 512
-REFRESH_AFTER_SECS   = 3600     # refresh metadata if older than this
-_PREFETCH_CONCURRENCY = 4       # simultaneous thumbnail pre-fetches
+THUMBNAIL_CACHE_TTL       = 3600.0            # 1 hour
+THUMBNAIL_CACHE_MAX       = 256               # max entries
+THUMBNAIL_CACHE_MAX_BYTES = 64 * 1024 * 1024  # 64 MiB total RAM budget
+METADATA_CACHE_TTL        = 1800.0            # 30 minutes
+METADATA_CACHE_MAX        = 512
+REFRESH_AFTER_SECS        = 3600              # refresh metadata if older than this
+_PREFETCH_CONCURRENCY     = 4                 # simultaneous thumbnail pre-fetches
 
 
 # ── In-memory stores ──────────────────────────────────────────────────────────
 
 # thumbnail_url → (raw_bytes, timestamp)
-_THUMB_CACHE: dict[str, tuple[bytes, float]] = {}
+_THUMB_CACHE: OrderedDict[str, tuple[bytes, float]] = OrderedDict()
+_THUMB_TOTAL_BYTES: int = 0
 _THUMB_LOCK = asyncio.Lock()
 
 # track_url → (metadata_dict, timestamp)
-_META_CACHE: dict[str, tuple[dict, float]] = {}
+_META_CACHE: OrderedDict[str, tuple[dict, float]] = OrderedDict()
 _META_LOCK = asyncio.Lock()
 
 _PREFETCH_SEM: asyncio.Semaphore | None = None
@@ -72,14 +75,17 @@ async def get_thumbnail_bytes(
     if not url:
         return None
 
+    global _THUMB_TOTAL_BYTES
     now = time.monotonic()
 
     async with _THUMB_LOCK:
         if url in _THUMB_CACHE:
             raw, ts = _THUMB_CACHE[url]
             if now - ts < THUMBNAIL_CACHE_TTL:
+                _THUMB_CACHE.move_to_end(url)
                 return raw
             del _THUMB_CACHE[url]
+            _THUMB_TOTAL_BYTES = max(0, _THUMB_TOTAL_BYTES - len(raw))
 
     async with _get_prefetch_sem():
         try:
@@ -102,8 +108,17 @@ async def get_thumbnail_bytes(
                     await session.close()
 
             async with _THUMB_LOCK:
+                if url in _THUMB_CACHE:
+                    old_raw, _ = _THUMB_CACHE.pop(url)
+                    _THUMB_TOTAL_BYTES = max(0, _THUMB_TOTAL_BYTES - len(old_raw))
                 _THUMB_CACHE[url] = (raw, time.monotonic())
-                _evict(_THUMB_CACHE, THUMBNAIL_CACHE_MAX)
+                _THUMB_TOTAL_BYTES += len(raw)
+                while _THUMB_CACHE and (
+                    len(_THUMB_CACHE) > THUMBNAIL_CACHE_MAX
+                    or _THUMB_TOTAL_BYTES > THUMBNAIL_CACHE_MAX_BYTES
+                ):
+                    _, (evicted_raw, _) = _THUMB_CACHE.popitem(last=False)
+                    _THUMB_TOTAL_BYTES = max(0, _THUMB_TOTAL_BYTES - len(evicted_raw))
 
             return raw
 
@@ -128,6 +143,7 @@ async def get_cached_metadata(url: str) -> Optional[dict]:
         if url in _META_CACHE:
             data, ts = _META_CACHE[url]
             if time.monotonic() - ts < METADATA_CACHE_TTL:
+                _META_CACHE.move_to_end(url)
                 return data
             del _META_CACHE[url]
     return None
@@ -136,12 +152,16 @@ async def get_cached_metadata(url: str) -> Optional[dict]:
 async def set_cached_metadata(url: str, data: dict) -> None:
     async with _META_LOCK:
         _META_CACHE[url] = (data, time.monotonic())
+        _META_CACHE.move_to_end(url)
         _evict(_META_CACHE, METADATA_CACHE_MAX)
 
 
 def _evict(cache: dict, max_size: int) -> None:
     """LRU eviction: remove oldest entry if over limit."""
-    if len(cache) > max_size:
+    if isinstance(cache, OrderedDict):
+        while len(cache) > max_size:
+            cache.popitem(last=False)
+    elif len(cache) > max_size:
         oldest = min(cache, key=lambda k: cache[k][1])
         del cache[oldest]
 

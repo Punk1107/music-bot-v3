@@ -232,16 +232,22 @@ def _derive_mbotpkg_keys(passphrase: str, salt: bytes) -> Tuple[bytes, bytes]:
 
 
 def _xor_keystream_raw(data: bytes, enc_key: bytes) -> bytes:
-    """Counter-mode SHA-256 keystream cipher using a 32-byte encryption key."""
-    out = bytearray(len(data))
+    """Counter-mode SHA-256 keystream cipher using a 32-byte encryption key (vectorized 32-byte big-int XOR)."""
+    n_total = len(data)
+    if n_total == 0:
+        return b""
+    out = bytearray(n_total)
+    sha256 = hashlib.sha256
+    from_bytes = int.from_bytes
     block_idx = 0
     pos = 0
-    while pos < len(data):
-        ks = hashlib.sha256(enc_key + block_idx.to_bytes(4, "big")).digest()
+    while pos < n_total:
+        ks = sha256(enc_key + block_idx.to_bytes(4, "big")).digest()
         chunk = data[pos : pos + 32]
-        for i, b in enumerate(chunk):
-            out[pos + i] = b ^ ks[i]
-        pos += len(chunk)
+        clen = len(chunk)
+        xored = from_bytes(chunk, "big") ^ from_bytes(ks[:clen], "big")
+        out[pos : pos + clen] = xored.to_bytes(clen, "big")
+        pos += clen
         block_idx += 1
     return bytes(out)
 

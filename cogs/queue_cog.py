@@ -1001,15 +1001,20 @@ class QueueCog(commands.Cog, name="Queue"):
 
         from models.track import Track
         from core.validator import validate_url
-        tracks = []
-        for item in data:
+        val_sem = asyncio.Semaphore(10)
+        http_sess = getattr(self.bot, "http_session", None)
+
+        async def _parse_and_validate(item: object) -> Optional[Track]:
             try:
-                tr = Track.from_dict(item)
-                ok_url, _ = await validate_url(tr.url, getattr(self.bot, "http_session", None))
-                if ok_url:
-                    tracks.append(tr)
+                tr = Track.from_dict(item)  # type: ignore[arg-type]
+                async with val_sem:
+                    ok_url, _ = await validate_url(tr.url, http_sess)
+                return tr if ok_url else None
             except Exception:
-                continue
+                return None
+
+        validated = await asyncio.gather(*(_parse_and_validate(item) for item in data))
+        tracks = [tr for tr in validated if tr is not None]
 
         if not tracks:
             await interaction.followup.send(

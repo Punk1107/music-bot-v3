@@ -31,13 +31,23 @@
       const resize = () => {
         const rect = this.canvas.getBoundingClientRect();
         const dpr = window.devicePixelRatio || 1;
-        this.canvas.width = (rect.width || 360) * dpr;
-        this.canvas.height = (rect.height || 64) * dpr;
-        this.ctx.scale(dpr, dpr);
         this.width = rect.width || 360;
         this.height = rect.height || 64;
+        this.canvas.width = this.width * dpr;
+        this.canvas.height = this.height * dpr;
+        this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        const grad = this.ctx.createLinearGradient(0, this.height, 0, 0);
+        grad.addColorStop(0, '#5865f2');
+        grad.addColorStop(0.5, '#7c5cbf');
+        grad.addColorStop(1, '#00b4d8');
+        this._barGradient = grad;
       };
       window.addEventListener('resize', resize);
+      document.addEventListener('visibilitychange', () => {
+        if (!document.hidden && !this.animId) {
+          this.start();
+        }
+      });
       resize();
     }
 
@@ -50,6 +60,10 @@
     start() {
       if (this.animId) cancelAnimationFrame(this.animId);
       const loop = () => {
+        if (document.hidden) {
+          this.animId = null;
+          return;
+        }
         this.render();
         this.animId = requestAnimationFrame(loop);
       };
@@ -74,10 +88,7 @@
       this.time += this.isPlaying ? 0.08 : 0.02;
 
       const barWidth = (w - (this.barCount - 1) * 3) / this.barCount;
-      const gradient = ctx.createLinearGradient(0, h, 0, 0);
-      gradient.addColorStop(0, '#5865f2');
-      gradient.addColorStop(0.5, '#7c5cbf');
-      gradient.addColorStop(1, '#00b4d8');
+      const gradient = this._barGradient || '#7c5cbf';
 
       for (let i = 0; i < this.barCount; i++) {
         let targetHeight = 4; // Idle base

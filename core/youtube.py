@@ -340,19 +340,39 @@ class YouTubeExtractor:
         loop = asyncio.get_running_loop()
         last_exc: Exception | None = None
 
-        async with self._get_sem():
+        # Singleflight deduplication: coalesce concurrent extractions for the same cache_key
+        inflight = getattr(self, "_inflight_extract", None)
+        if inflight is None:
+            inflight = {}
+            self._inflight_extract = inflight
+        existing_fut = inflight.get(cache_key) if use_cache else None
+        if existing_fut is not None and not existing_fut.done():
+            try:
+                return await asyncio.shield(existing_fut)
+            except Exception:
+                pass
+
+        fut: Optional[asyncio.Future] = loop.create_future() if use_cache else None
+        if fut is not None:
+            inflight[cache_key] = fut
+
+        try:
             for attempt in range(1, config.YTDL_RETRIES + 1):
                 try:
-                    result = await asyncio.wait_for(
-                        loop.run_in_executor(None, self._run_ytdl, opts, query),
-                        timeout=timeout,
-                    )
+                    # Acquire semaphore per attempt so backoff sleep never starves other guilds
+                    async with self._get_sem():
+                        result = await asyncio.wait_for(
+                            loop.run_in_executor(None, self._run_ytdl, opts, query),
+                            timeout=timeout,
+                        )
                     if result and use_cache:
                         async with self._cache_lock:
                             self._cache[cache_key] = (result, time.monotonic())
                             if len(self._cache) > config.YTDL_CACHE_MAX_SIZE:
-                                oldest = min(self._cache, key=lambda k: self._cache[k][1])
+                                oldest = next(iter(self._cache))
                                 del self._cache[oldest]
+                    if fut is not None and not fut.done():
+                        fut.set_result(result)
                     return result
 
                 except asyncio.TimeoutError:
@@ -369,9 +389,14 @@ class YouTubeExtractor:
                 if attempt < config.YTDL_RETRIES:
                     await asyncio.sleep(min(2 ** (attempt - 1), 8))
 
-        logger.error("yt-dlp failed after %d attempts for %r: %s",
-                     config.YTDL_RETRIES, query[:60], last_exc)
-        return None
+            logger.error("yt-dlp failed after %d attempts for %r: %s",
+                         config.YTDL_RETRIES, query[:60], last_exc)
+            if fut is not None and not fut.done():
+                fut.set_result(None)
+            return None
+        finally:
+            if fut is not None and inflight.get(cache_key) is fut:
+                inflight.pop(cache_key, None)
 
     @classmethod
     def _entry_to_track(cls, entry: dict) -> Track | None:

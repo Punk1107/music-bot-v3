@@ -7,6 +7,7 @@ Coordinates all 14 local intelligence features (2.1 – 2.14) per guild with zer
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -153,6 +154,17 @@ class IntelligenceHub:
         self._guilds: dict[int, GuildIntelligenceState] = {}
         # Bounded audio profile cache keyed by track URL (max 256 entries)
         self._profile_cache: dict[str, TrackAudioProfile] = {}
+        self._profile_sem: Optional[asyncio.Semaphore] = None
+        self._inflight_profiles: dict[str, asyncio.Future[Optional[TrackAudioProfile]]] = {}
+
+    def _get_profile_sem(self) -> asyncio.Semaphore:
+        if self._profile_sem is None:
+            self._profile_sem = asyncio.Semaphore(2)
+        return self._profile_sem
+
+    def remove_guild(self, guild_id: int) -> None:
+        """Drop per-guild ML models when the bot leaves a server."""
+        self._guilds.pop(guild_id, None)
 
     def get_guild(self, guild_id: int) -> GuildIntelligenceState:
         if guild_id not in self._guilds:
@@ -185,27 +197,55 @@ class IntelligenceHub:
         if not src:
             return None
 
-        pcm = await decode_pcm_mono_async(
-            src,
-            duration_sec=duration_sec,
-            sample_rate=8000,
-            timeout=timeout,
-            http_headers=getattr(track, "http_headers", None),
-        )
-        if not pcm:
-            return None
+        cache_key = url or src
+        inflight = self._inflight_profiles.get(cache_key)
+        if inflight is not None and not inflight.done():
+            try:
+                prof_shared = await asyncio.shield(inflight)
+                if prof_shared is not None:
+                    track.audio_profile = prof_shared
+                    if prof_shared.bpm and not getattr(track, "detected_bpm", None):
+                        track.detected_bpm = prof_shared.bpm
+                return prof_shared
+            except Exception:
+                return None
 
-        import asyncio
         loop = asyncio.get_running_loop()
-        prof = await loop.run_in_executor(None, analyze_pcm_profile, pcm, 8000)
-        track.audio_profile = prof
-        if prof.bpm and not getattr(track, "detected_bpm", None):
-            track.detected_bpm = prof.bpm
-        if url:
-            if len(self._profile_cache) >= 256:
-                self._profile_cache.pop(next(iter(self._profile_cache)), None)
-            self._profile_cache[url] = prof
-        return prof
+        fut: asyncio.Future[Optional[TrackAudioProfile]] = loop.create_future()
+        self._inflight_profiles[cache_key] = fut
+
+        try:
+            async with self._get_profile_sem():
+                pcm = await decode_pcm_mono_async(
+                    src,
+                    duration_sec=duration_sec,
+                    sample_rate=8000,
+                    timeout=timeout,
+                    http_headers=getattr(track, "http_headers", None),
+                )
+                if not pcm:
+                    if not fut.done():
+                        fut.set_result(None)
+                    return None
+
+                prof = await loop.run_in_executor(None, analyze_pcm_profile, pcm, 8000)
+            track.audio_profile = prof
+            if prof.bpm and not getattr(track, "detected_bpm", None):
+                track.detected_bpm = prof.bpm
+            if url:
+                if len(self._profile_cache) >= 256:
+                    self._profile_cache.pop(next(iter(self._profile_cache)), None)
+                self._profile_cache[url] = prof
+            if not fut.done():
+                fut.set_result(prof)
+            return prof
+        except Exception:
+            if not fut.done():
+                fut.set_result(None)
+            return None
+        finally:
+            if self._inflight_profiles.get(cache_key) is fut:
+                self._inflight_profiles.pop(cache_key, None)
 
     def record_track_outcome(
         self,
@@ -269,6 +309,10 @@ class IntelligenceHub:
         )
         st.sgd_skip.update(feats, skipped=skipped)
 
+        if key not in st._track_plays and len(st._track_plays) >= 2000:
+            oldest_k = next(iter(st._track_plays))
+            st._track_plays.pop(oldest_k, None)
+            st._track_skips.pop(oldest_k, None)
         st._track_plays[key] = st._track_plays.get(key, 0) + 1
         if skipped:
             st._track_skips[key] = st._track_skips.get(key, 0) + 1

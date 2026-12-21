@@ -171,9 +171,10 @@ class SoundboardOverlayQueue:
 
     def mix_into_frame(self, main_pcm: bytes) -> bytes:
         """Mix one 20ms soundboard frame additively into `main_pcm` with saturation guard."""
-        if not self._frames:
+        try:
+            sfx_chunk = self._frames.popleft()
+        except IndexError:
             return main_pcm
-        sfx_chunk = self._frames.popleft()
         usable = min(len(main_pcm), len(sfx_chunk))
         usable = (usable // 2) * 2
         if usable < 2:
@@ -262,14 +263,18 @@ class GuildBroadcaster:
                 return
             subs = list(self._subscribers)
         loop = self._loop
+        try:
+            if loop and loop.is_running():
+                loop.call_soon_threadsafe(self._fanout_chunk, subs, pcm_bytes)
+            elif loop is None:
+                self._fanout_chunk(subs, pcm_bytes)
+        except Exception:
+            pass
+
+    @classmethod
+    def _fanout_chunk(cls, subs: list[asyncio.Queue[bytes]], chunk: bytes) -> None:
         for q in subs:
-            try:
-                if loop and loop.is_running():
-                    loop.call_soon_threadsafe(self._enqueue_drop_oldest, q, pcm_bytes)
-                elif loop is None:
-                    self._enqueue_drop_oldest(q, pcm_bytes)
-            except Exception:
-                pass
+            cls._enqueue_drop_oldest(q, chunk)
 
     @staticmethod
     def _enqueue_drop_oldest(q: asyncio.Queue[bytes], chunk: bytes) -> None:

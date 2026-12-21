@@ -41,7 +41,7 @@ import logging
 import subprocess
 import sys
 import time
-from typing import Optional
+from typing import Any, Optional
 
 import discord
 
@@ -87,26 +87,35 @@ class FFmpegWarmPool:
         await self._fill_pool()
         logger.info("FFmpegWarmPool: %d source(s) pre-warmed.", self._pool_size)
 
+    @staticmethod
+    def _terminate_source(src: Any) -> None:
+        try:
+            src.cleanup()
+        except Exception:
+            pass
+        proc = getattr(src, "_process", None)
+        if proc and proc.poll() is None:
+            try:
+                proc.kill()
+                if getattr(proc, "stdout", None):
+                    proc.stdout.close()
+                proc.wait(timeout=1.0)
+            except Exception:
+                pass
+
     async def close(self) -> None:
-        """Clean up all warm sources (called on bot shutdown)."""
+        """Clean up all warm sources off the event loop (called on bot shutdown)."""
+        drained: list[Any] = []
         while not self._ready.empty():
             try:
-                src = self._ready.get_nowait()
-                try:
-                    src.cleanup()
-                except Exception:
-                    pass
-                proc = getattr(src, "_process", None)
-                if proc and proc.poll() is None:
-                    try:
-                        proc.kill()
-                        if getattr(proc, "stdout", None):
-                            proc.stdout.close()
-                        proc.wait(timeout=1.0)
-                    except Exception:
-                        pass
+                drained.append(self._ready.get_nowait())
             except asyncio.QueueEmpty:
                 break
+        if drained:
+            await asyncio.gather(
+                *(asyncio.to_thread(self._terminate_source, src) for src in drained),
+                return_exceptions=True,
+            )
 
     # ── Acquire (swap URL into a warm source) ─────────────────────────────────
 
@@ -125,22 +134,14 @@ class FFmpegWarmPool:
         A true zero-gap swap would require monkey-patching discord.py internals;
         this approach gives a practical 30-60% reduction in between-track gap.
         """
-        # Discard any idle warm source (frees its pipe and kills subprocess)
+        # Discard any idle warm source off the event loop so proc.wait() never stalls voice audio
         try:
             warm = self._ready.get_nowait()
             try:
-                warm.cleanup()
-            except Exception:
-                pass
-            proc = getattr(warm, "_process", None)
-            if proc and proc.poll() is None:
-                try:
-                    proc.kill()
-                    if getattr(proc, "stdout", None):
-                        proc.stdout.close()
-                    proc.wait(timeout=1.0)
-                except Exception:
-                    pass
+                loop = asyncio.get_running_loop()
+                loop.run_in_executor(None, self._terminate_source, warm)
+            except RuntimeError:
+                self._terminate_source(warm)
         except asyncio.QueueEmpty:
             pass
 

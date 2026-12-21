@@ -470,22 +470,29 @@ class PlaylistCog(commands.Cog, name="Playlist"):
 
         healed = 0
         http_sess = getattr(self.bot, "http_session", None)
-        for idx, tr in enumerate(tracks):
-            is_dead = (not tr.url) or tr.url.startswith("dead://")
-            if not is_dead and tr.url.startswith(("http://", "https://")) and http_sess is not None:
-                try:
-                    import aiohttp
-                    async with http_sess.head(
-                        tr.url,
-                        timeout=aiohttp.ClientTimeout(total=4.0),
-                        allow_redirects=True,
-                    ) as resp:
-                        if resp.status in (404, 410, 451):
-                            is_dead = True
-                except Exception:
-                    pass
+        probe_sem = asyncio.Semaphore(10)
+
+        async def _probe_dead(tr) -> bool:
+            if (not tr.url) or tr.url.startswith("dead://"):
+                return True
+            if tr.url.startswith(("http://", "https://")) and http_sess is not None:
+                async with probe_sem:
+                    try:
+                        import aiohttp
+                        async with http_sess.head(
+                            tr.url,
+                            timeout=aiohttp.ClientTimeout(total=4.0),
+                            allow_redirects=True,
+                        ) as resp:
+                            return resp.status in (404, 410, 451)
+                    except Exception:
+                        return False
+            return False
+
+        dead_flags = await asyncio.gather(*(_probe_dead(tr) for tr in tracks))
+        for idx, is_dead in enumerate(dead_flags):
             if is_dead:
-                rep = await hub.healer.find_replacement(tr)
+                rep = await hub.healer.find_replacement(tracks[idx])
                 if rep:
                     tracks[idx] = rep
                     healed += 1

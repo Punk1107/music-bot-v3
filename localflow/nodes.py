@@ -26,7 +26,7 @@ import io
 import json
 import re
 import time
-from collections import defaultdict
+from collections import OrderedDict, defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -42,10 +42,11 @@ _FORBIDDEN_SQL_RE = re.compile(
 
 
 class WorkflowKVStore:
-    """Feature 8.14: Atomic per-guild KV workflow memory with optional TTL."""
+    """Feature 8.14: Atomic per-guild KV workflow memory with optional TTL & hard LRU cap."""
 
-    def __init__(self) -> None:
-        self._store: Dict[Tuple[int, str], Tuple[Any, Optional[float]]] = {}
+    def __init__(self, max_entries: int = 4096) -> None:
+        self._max_entries = max(64, int(max_entries))
+        self._store: OrderedDict[Tuple[int, str], Tuple[Any, Optional[float]]] = OrderedDict()
 
     def get(self, guild_id: int, key: str, default: Any = None, now: Optional[float] = None) -> Any:
         t = now if now is not None else time.monotonic()
@@ -56,17 +57,25 @@ class WorkflowKVStore:
         if exp is not None and t >= exp:
             self._store.pop((guild_id, key), None)
             return default
+        self._store.move_to_end((guild_id, key))
         return val
 
     def set(self, guild_id: int, key: str, value: Any, ttl: Optional[float] = None, now: Optional[float] = None) -> Any:
         t = now if now is not None else time.monotonic()
-        if len(self._store) > 512:
+        if len(self._store) >= self._max_entries:
             expired = [k for k, (_, exp_t) in self._store.items() if exp_t is not None and t >= exp_t]
             for ek in expired:
                 self._store.pop(ek, None)
+            while len(self._store) >= self._max_entries:
+                self._store.popitem(last=False)
         exp = (t + float(ttl)) if ttl is not None and ttl > 0 else None
         self._store[(guild_id, key)] = (value, exp)
+        self._store.move_to_end((guild_id, key))
         return value
+
+    def remove_guild(self, guild_id: int) -> None:
+        for k in [k for k in self._store if k[0] == guild_id]:
+            self._store.pop(k, None)
 
     def increment(self, guild_id: int, key: str, delta: float = 1.0, ttl: Optional[float] = None) -> float:
         cur = self.get(guild_id, key, 0.0)

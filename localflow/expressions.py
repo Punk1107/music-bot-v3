@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import ast
 import base64
+import functools
 import hashlib
 import hmac
 import math
@@ -99,6 +100,11 @@ def _raise_unsafe(msg: str) -> NoReturn:
     raise ValueError(f"Unsafe expression blocked: {msg}")
 
 
+@functools.lru_cache(maxsize=512)
+def _parse_safe_ast(py_expr: str) -> ast.Expression:
+    return ast.parse(py_expr, mode="eval")
+
+
 class SafeExpressionEvaluator:
     """
     Feature 8.8: Strict AST-whitelisted evaluator for `{{ $json.track.bpm > 130 }}`.
@@ -115,7 +121,7 @@ class SafeExpressionEvaluator:
         if len(py_expr) > 512:
             raise ValueError("Expression exceeds 512 char sandbox limit")
 
-        tree = ast.parse(py_expr, mode="eval")
+        tree = _parse_safe_ast(py_expr)
         env = {
             "__lf_json__": context.get("json", {}),
             "__lf_vars__": context.get("vars", {}),

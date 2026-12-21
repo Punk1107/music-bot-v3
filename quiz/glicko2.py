@@ -144,9 +144,10 @@ def glicko2_update(
 
 
 class Glicko2Registry:
-    """Per-guild Glicko-2 rating store for Blind Music Quiz."""
+    """Per-guild Glicko-2 rating store for Blind Music Quiz (bounded to max_players)."""
 
-    def __init__(self) -> None:
+    def __init__(self, max_players: int = 1000) -> None:
+        self._max_players = max(32, int(max_players))
         self._players: dict[int, Glicko2Player] = {}
 
     def peek(self, user_id: int) -> Glicko2Player:
@@ -155,6 +156,8 @@ class Glicko2Registry:
 
     def get(self, user_id: int) -> Glicko2Player:
         if user_id not in self._players:
+            if len(self._players) >= self._max_players:
+                self._players.pop(next(iter(self._players)), None)
             self._players[user_id] = Glicko2Player(user_id=user_id)
         return self._players[user_id]
 

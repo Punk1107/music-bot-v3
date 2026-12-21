@@ -416,7 +416,9 @@ class DashboardRouter:
         max_bytes = 250 * 1024 * 1024  # 250 MiB safety cap
         total_written = 0
 
-        tmp_fd, tmp_path = tempfile.mkstemp(prefix="mbot_upload_", suffix=".tmp")
+        tmp_fd, tmp_path = tempfile.mkstemp(prefix="mbot_upload_", suffix=".tmp", dir=str(hub.library.library_dir))
+        flush_buf = bytearray()
+        flush_limit = 512 * 1024  # 512 KiB write buffer
         try:
             with os.fdopen(tmp_fd, "wb") as tmp_f:
                 ctype = (request.content_type or "").lower()
@@ -433,7 +435,10 @@ class DashboardRouter:
                                 total_written += len(chunk)
                                 if total_written > max_bytes:
                                     return web.json_response({"success": False, "error": "file_too_large"}, status=413)
-                                await asyncio.to_thread(tmp_f.write, chunk)
+                                flush_buf.extend(chunk)
+                                if len(flush_buf) >= flush_limit:
+                                    await asyncio.to_thread(tmp_f.write, bytes(flush_buf))
+                                    flush_buf.clear()
                             break
                         field = await reader.next()
                 else:
@@ -441,16 +446,18 @@ class DashboardRouter:
                         total_written += len(chunk)
                         if total_written > max_bytes:
                             return web.json_response({"success": False, "error": "file_too_large"}, status=413)
-                        await asyncio.to_thread(tmp_f.write, chunk)
+                        flush_buf.extend(chunk)
+                        if len(flush_buf) >= flush_limit:
+                            await asyncio.to_thread(tmp_f.write, bytes(flush_buf))
+                            flush_buf.clear()
+                if flush_buf:
+                    await asyncio.to_thread(tmp_f.write, bytes(flush_buf))
+                    flush_buf.clear()
 
             if not filename or total_written == 0:
                 return web.json_response({"success": False, "error": "missing_filename_or_data"}, status=400)
 
-            def _commit_upload() -> dict:
-                with open(tmp_path, "rb") as rf:
-                    return hub.library.save_uploaded_bytes(filename, rf.read())
-
-            res = await asyncio.to_thread(_commit_upload)
+            res = await asyncio.to_thread(hub.library.save_uploaded_file, filename, tmp_path, total_written)
             status = 200 if res.get("success") else 400
             return web.json_response(res, status=status)
         finally:
@@ -464,7 +471,7 @@ class DashboardRouter:
         """Feature 6.2: List lossless media files stored in data/library/."""
         self._require_auth(request)
         hub = self._get_storage_hub()
-        items = hub.library.list_items()
+        items = await asyncio.to_thread(hub.library.list_items)
         return web.json_response({"success": True, "items": items, "total": len(items)})
 
     async def api_webhook_trigger(self, request: web.Request) -> web.Response:

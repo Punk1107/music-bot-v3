@@ -13,6 +13,7 @@ Commands:
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import TYPE_CHECKING, Optional
 
@@ -846,7 +847,7 @@ class AdminCog(commands.Cog, name="Admin"):
             "server_config": cfg.to_dict() if cfg else {},
             "playlists": playlists,
         }
-        raw = export_mbotpkg(bundle, passphrase=passphrase)
+        raw = await asyncio.to_thread(export_mbotpkg, bundle, passphrase=passphrase)
         file = discord.File(io.BytesIO(raw), filename=f"guild_{interaction.guild_id}.mbotpkg")
         await interaction.followup.send(
             embed=success_embed(
@@ -870,7 +871,7 @@ class AdminCog(commands.Cog, name="Admin"):
             return
         from storage import import_mbotpkg
         raw = await package.read()
-        ok, data, msg = import_mbotpkg(raw, passphrase=passphrase)
+        ok, data, msg = await asyncio.to_thread(import_mbotpkg, raw, passphrase=passphrase)
         if not ok or not data:
             await interaction.followup.send(embed=error_embed("Import Failed", msg), ephemeral=True)
             return

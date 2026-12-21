@@ -488,19 +488,39 @@
       renderGuildTabs();
     }
 
-    // Periodic lightweight telemetry + waveform sync for active guild
+    // Feed live telemetry from WebSocket guild_state pushes (zero redundant HTTP polling while WS connected)
+    let lastWsTelTs = 0;
     let lastTrackKey = '';
+    const applyTelemetry = (tel, np) => {
+      if (!tel) return;
+      cqtVis.update(tel.cqt, tel.cqt_labels);
+      bcastVis.update(tel.lufs);
+      const m = Number(tel.lufs?.momentary ?? -70);
+      webglVis.setEnergy(Math.max(0.1, (m + 60) / 50));
+      if (tel.waveform_peaks && np) {
+        const dur = Number(np.duration || 0);
+        const prog = dur > 0 ? Math.min(1, Number(np.elapsed || 0) / dur) : 0;
+        wfSeek.setData(tel.waveform_peaks, prog, dur);
+      }
+    };
+    window.__onDashboardTelemetry = (tel, np) => {
+      lastWsTelTs = Date.now();
+      applyTelemetry(tel, np);
+    };
+
+    // Fallback HTTP telemetry poll ONLY when tab is visible AND WebSocket hasn't pushed in >4s
     setInterval(async () => {
+      if (document.hidden) return;
       const gid = document.getElementById('guild-select')?.value;
       if (!gid) return;
+      const wsFresh = (Date.now() - lastWsTelTs) < 4000;
       try {
-        const res = await fetch(`/api/v1/guild/${gid}/telemetry`, { headers: authHeaders() });
-        if (res.ok) {
-          const tel = await res.json();
-          cqtVis.update(tel.cqt, tel.cqt_labels);
-          bcastVis.update(tel.lufs);
-          const m = Number(tel.lufs?.momentary ?? -70);
-          webglVis.setEnergy(Math.max(0.1, (m + 60) / 50));
+        if (!wsFresh) {
+          const res = await fetch(`/api/v1/guild/${gid}/telemetry`, { headers: authHeaders() });
+          if (res.ok) {
+            const tel = await res.json();
+            applyTelemetry(tel, null);
+          }
         }
         const title = document.getElementById('track-title')?.textContent || '';
         const key = `${gid}|${title}`;
