@@ -68,6 +68,10 @@ class GuildPlayer:
         # A new Lock is created on reset() so it is never in a locked state
         # after a full stop.
         self._playing_lock: asyncio.Lock = asyncio.Lock()
+        # Serializes voice connect / move / disconnect / reconnect across MusicCog, Watchdog, Scheduler
+        self._voice_lock: asyncio.Lock = asyncio.Lock()
+        # Serializes CleanBoardControlView edits per guild
+        self._board_lock: asyncio.Lock = asyncio.Lock()
 
         # ── Pending-play flag ─────────────────────────────────────────────────
         # Set to True when after_play fires while _playing_lock is already held

@@ -21,6 +21,8 @@ import copy
 import logging
 import re
 import time
+from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Optional
 from urllib.parse import parse_qsl, urlencode, urlparse, urlsplit, urlunsplit
@@ -218,12 +220,12 @@ class YouTubeExtractor:
     """Thread-safe, cached YouTube extractor wrapping yt-dlp."""
 
     def __init__(self) -> None:
-        # Raw metadata cache: {cache_key: (data, timestamp)}
-        self._cache:      dict[str, tuple[dict, float]] = {}
+        # Raw metadata LRU cache: {cache_key: (data, timestamp)}
+        self._cache:      OrderedDict[str, tuple[dict, float]] = OrderedDict()
         self._cache_lock: asyncio.Lock = asyncio.Lock()
 
-        # Search track cache: {query::maxresults: (tracks, timestamp)}
-        self._search_cache:      dict[str, tuple[list[Track], float]] = {}
+        # Search track LRU cache: {query::maxresults: (tracks, timestamp)}
+        self._search_cache:      OrderedDict[str, tuple[list[Track], float]] = OrderedDict()
         self._search_cache_lock: asyncio.Lock = asyncio.Lock()
 
         # Instance-level semaphore for extraction concurrency
@@ -231,6 +233,28 @@ class YouTubeExtractor:
 
         # Perf-1: outer semaphore limiting concurrent playlist extraction jobs
         self._playlist_sem: asyncio.Semaphore | None = None
+
+        # Dedicated bounded thread pool so slow yt-dlp extractions never starve
+        # the default asyncio executor used by DB, DNS, or FFmpeg helpers.
+        self._executor: ThreadPoolExecutor | None = None
+
+    def _get_executor(self) -> ThreadPoolExecutor:
+        executor = getattr(self, "_executor", None)
+        if executor is None:
+            max_workers = max(4, int(getattr(config, "EXTRACT_CONCURRENCY", 4)) + 2)
+            executor = ThreadPoolExecutor(
+                max_workers=max_workers,
+                thread_name_prefix="ytdl-extract",
+            )
+            self._executor = executor
+        return executor
+
+    def close(self) -> None:
+        """Shut down the dedicated yt-dlp extraction thread pool."""
+        executor = getattr(self, "_executor", None)
+        if executor is not None:
+            executor.shutdown(wait=False, cancel_futures=True)
+            self._executor = None
 
     def _get_sem(self) -> asyncio.Semaphore:
         if self._extract_sem is None:
@@ -334,6 +358,8 @@ class YouTubeExtractor:
                 if cache_key in self._cache:
                     data, ts = self._cache[cache_key]
                     if time.monotonic() - ts < config.YTDL_CACHE_TIMEOUT:
+                        if hasattr(self._cache, "move_to_end"):
+                            self._cache.move_to_end(cache_key)
                         return data
                     del self._cache[cache_key]
 
@@ -362,15 +388,19 @@ class YouTubeExtractor:
                     # Acquire semaphore per attempt so backoff sleep never starves other guilds
                     async with self._get_sem():
                         result = await asyncio.wait_for(
-                            loop.run_in_executor(None, self._run_ytdl, opts, query),
+                            loop.run_in_executor(self._get_executor(), self._run_ytdl, opts, query),
                             timeout=timeout,
                         )
                     if result and use_cache:
                         async with self._cache_lock:
                             self._cache[cache_key] = (result, time.monotonic())
-                            if len(self._cache) > config.YTDL_CACHE_MAX_SIZE:
-                                oldest = next(iter(self._cache))
-                                del self._cache[oldest]
+                            if hasattr(self._cache, "move_to_end"):
+                                self._cache.move_to_end(cache_key)
+                            while len(self._cache) > config.YTDL_CACHE_MAX_SIZE:
+                                if hasattr(self._cache, "popitem"):
+                                    self._cache.popitem(last=False)
+                                else:
+                                    del self._cache[next(iter(self._cache))]
                     if fut is not None and not fut.done():
                         fut.set_result(result)
                     return result
@@ -712,9 +742,13 @@ class YouTubeExtractor:
                 pass
             async with self._search_cache_lock:
                 self._search_cache[cache_key] = ([copy.copy(t) for t in tracks], time.monotonic())
-                if len(self._search_cache) > config.SEARCH_CACHE_MAX_SIZE:
-                    oldest = min(self._search_cache, key=lambda k: self._search_cache[k][1])
-                    del self._search_cache[oldest]
+                if hasattr(self._search_cache, "move_to_end"):
+                    self._search_cache.move_to_end(cache_key)
+                while len(self._search_cache) > config.SEARCH_CACHE_MAX_SIZE:
+                    if hasattr(self._search_cache, "popitem"):
+                        self._search_cache.popitem(last=False)
+                    else:
+                        del self._search_cache[next(iter(self._search_cache))]
 
         return tracks
 
@@ -734,7 +768,7 @@ class YouTubeExtractor:
         loop = asyncio.get_running_loop()
         try:
             result = await asyncio.wait_for(
-                loop.run_in_executor(None, self._run_ytdl, _PLAYLIST_OPTS, url),
+                loop.run_in_executor(self._get_executor(), self._run_ytdl, _PLAYLIST_OPTS, url),
                 timeout=30.0,
             )
         except asyncio.TimeoutError:

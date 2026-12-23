@@ -140,11 +140,14 @@ class AutoplayService:
         # Per-guild rolling dedup history: {guild_id: deque[video_id or title]}
         self._history: dict[int, deque[str]] = {}
         self._lock:    asyncio.Lock = asyncio.Lock()
-        # Perf-2: In-memory recommendation cache {video_id: (tracks, timestamp)}
-        self._recommendation_cache: dict[str, tuple[list[Track], float]] = {}
+        # Perf-2: In-memory LRU recommendation cache {video_id: (tracks, timestamp)}
+        from collections import OrderedDict
+        self._recommendation_cache: OrderedDict[str, tuple[list[Track], float]] = OrderedDict()
         self._cache_ttl: float = 3600.0  # 1 hour TTL
+        self._negative_ttl: float = 180.0
         self._cache_max: int = 256
         self._semaphore: asyncio.Semaphore = asyncio.Semaphore(2)
+        self._inflight: dict[str, asyncio.Future[list[Track]]] = {}
 
     def clear_cache(self) -> None:
         """Clear recommendation cache (useful for testing or memory reclaim)."""
@@ -179,59 +182,83 @@ class AutoplayService:
     # ── Core extraction ───────────────────────────────────────────────────────
 
     async def fetch_related_tracks(self, video_id: str, limit: int = 8) -> list[Track]:
-        """Fetch up to limit related tracks for a YouTube video using Radio Mix."""
+        """Fetch up to limit related tracks for a YouTube video using Radio Mix (LRU + coalescing + neg-cache)."""
         now = time.monotonic()
         if video_id in self._recommendation_cache:
             cached_tracks, ts = self._recommendation_cache[video_id]
-            if now - ts < self._cache_ttl:
+            ttl = self._cache_ttl if cached_tracks else self._negative_ttl
+            if now - ts < ttl:
+                self._recommendation_cache.move_to_end(video_id)
                 logger.debug("Smart Autoplay: cache HIT for video_id=%s", video_id)
                 return [copy.copy(t) for t in cached_tracks[:limit]]
-            else:
-                self._recommendation_cache.pop(video_id, None)
+            self._recommendation_cache.pop(video_id, None)
+
+        existing = self._inflight.get(video_id)
+        if existing is not None and not existing.done():
+            try:
+                shared = await asyncio.shield(existing)
+                return [copy.copy(t) for t in shared[:limit]]
+            except Exception:
+                return []
+
+        loop = asyncio.get_running_loop()
+        fut: asyncio.Future[list[Track]] = loop.create_future()
+        self._inflight[video_id] = fut
+
+        def _store(res_tracks: list[Track]) -> None:
+            while len(self._recommendation_cache) >= self._cache_max:
+                self._recommendation_cache.popitem(last=False)
+            self._recommendation_cache[video_id] = ([copy.copy(t) for t in res_tracks], time.monotonic())
 
         opts = dict(_RELATED_OPTS)
         opts["playlist_items"] = f"2-{limit + 1}"
         url  = _radio_url(video_id)
-        loop = asyncio.get_running_loop()
         try:
-            async with self._semaphore:
-                result = await asyncio.wait_for(
-                    loop.run_in_executor(
-                        None,
-                        lambda: self._run_ytdl(opts, url),
-                    ),
-                    timeout=25.0,
-                )
-        except asyncio.TimeoutError:
-            logger.warning("Smart Autoplay: yt-dlp timed out for video_id=%s", video_id)
-            return []
-        except Exception as exc:
-            logger.warning("Smart Autoplay: fetch error for video_id=%s: %s", video_id, exc)
-            return []
+            try:
+                async with self._semaphore:
+                    result = await asyncio.wait_for(
+                        loop.run_in_executor(
+                            None,
+                            lambda: self._run_ytdl(opts, url),
+                        ),
+                        timeout=25.0,
+                    )
+            except asyncio.TimeoutError:
+                logger.warning("Smart Autoplay: yt-dlp timed out for video_id=%s", video_id)
+                _store([])
+                if not fut.done():
+                    fut.set_result([])
+                return []
+            except Exception as exc:
+                logger.warning("Smart Autoplay: fetch error for video_id=%s: %s", video_id, exc)
+                _store([])
+                if not fut.done():
+                    fut.set_result([])
+                return []
 
-        if not result or "entries" not in result:
-            return []
+            if not result or "entries" not in result:
+                _store([])
+                if not fut.done():
+                    fut.set_result([])
+                return []
 
-        tracks: list[Track] = []
-        for entry in result["entries"]:
-            if not entry:
-                continue
-            track = _entry_to_track(entry)
-            if track:
-                tracks.append(track)
-                if len(tracks) >= limit:
-                    break
-        logger.debug("Smart Autoplay: fetched %d related tracks for %s", len(tracks), video_id)
-        if tracks:
-            if len(self._recommendation_cache) >= self._cache_max:
-                expired = [k for k, (_, ts) in self._recommendation_cache.items() if now - ts >= self._cache_ttl]
-                for k in expired:
-                    self._recommendation_cache.pop(k, None)
-            if len(self._recommendation_cache) >= self._cache_max:
-                oldest_k = next(iter(self._recommendation_cache))
-                self._recommendation_cache.pop(oldest_k, None)
-            self._recommendation_cache[video_id] = ([copy.copy(t) for t in tracks], time.monotonic())
-        return tracks
+            tracks: list[Track] = []
+            for entry in result["entries"]:
+                if not entry:
+                    continue
+                track = _entry_to_track(entry)
+                if track:
+                    tracks.append(track)
+                    if len(tracks) >= limit:
+                        break
+            logger.debug("Smart Autoplay: fetched %d related tracks for %s", len(tracks), video_id)
+            _store(tracks)
+            if not fut.done():
+                fut.set_result(tracks)
+            return tracks
+        finally:
+            if self._inflight.get(video_id) is fut:
+                self._inflight.pop(video_id, None)
 
     async def _fetch_related(self, video_id: str) -> list[Track]:
         """Run yt-dlp against the YouTube Radio Mix for video_id."""

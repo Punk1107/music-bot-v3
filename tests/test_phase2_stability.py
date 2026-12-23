@@ -4804,6 +4804,78 @@ class TestPhase5ServerAutomationAndGovernance:
         lf.remove_guild(999)
         assert lf.kv.get(999, "foo") is None
 
+    @pytest.mark.asyncio
+    async def test_round3_deep_perf_and_stability_hardening(self, tmp_path):
+        """Regression tests for Round 3 final deep performance & stability hardening."""
+        from core.math_engine import MathOptimizationHub
+        from governance.policies import AhoCorasickBlacklist
+        from intelligence.queue_ai import LocalFuzzySearchIndex
+        from localflow.expressions import ScopedSecretsVault
+        from localflow.triggers import CEPWindowAggregator, IdempotencyGuard, TokenBucketLimiter
+        from party.audio_fx import synthesize_sfx_pcm
+        from party.modes import CrowdHypeMeter
+        from storage.archival import BackupManager
+
+        # 1. NumPy-vectorized SFX synthesis for all presets
+        for preset in ("ding", "airhorn", "bassdrop", "drumroll", "scratch", "applause"):
+            pcm = synthesize_sfx_pcm(preset, sample_rate=8000)
+            assert len(pcm) > 0 and len(pcm) % 4 == 0
+
+        # 2. CrowdHypeMeter callback deduplication + unregister
+        hype = CrowdHypeMeter()
+        cb = lambda score, title: None
+        hype.register_peak_callback(cb)
+        hype.register_peak_callback(cb)
+        assert len(hype._peak_callbacks) == 1
+        hype.unregister_peak_callback(cb)
+        assert len(hype._peak_callbacks) == 0
+
+        # 3. MathOptimizationHub.remove_guild() cleans up HLL memory
+        mh = MathOptimizationHub()
+        mh.record_listener(42, 1001)
+        mh.record_track(42, "https://youtu.be/abc")
+        mh.remove_guild(42)
+        assert 42 not in mh.listener_hll and 42 not in mh.track_hll
+
+        # 4. LocalFlow AESGCM ScopedSecretsVault round-trip + tamper rejection
+        vault = ScopedSecretsVault("vault-master-key")
+        tok = vault.set_secret(1, "api_key", "super-secret-value")
+        assert tok.startswith("v2:")
+        assert vault.get_secret(1, "api_key") == "super-secret-value"
+        vault._encrypted_secrets[(1, "api_key")] = tok[:-4] + "AAAA"
+        with pytest.raises(ValueError):
+            vault.get_secret(1, "api_key")
+
+        # 5. Bounded LRU caps on TokenBucketLimiter, CEPWindowAggregator, IdempotencyGuard
+        tb = TokenBucketLimiter(max_buckets=64)
+        for i in range(100):
+            tb.allow(f"k{i}")
+        assert len(tb._buckets) <= 64
+
+        cep = CEPWindowAggregator(max_streams=32, max_events_per_stream=16)
+        for i in range(60):
+            cep.push_and_evaluate(f"s{i}", 1)
+        assert len(cep._streams) <= 32
+
+        idem = IdempotencyGuard(max_entries=64)
+        for i in range(100):
+            assert idem.check_and_mark("f1", f"ev{i}") is True
+        assert len(idem._seen) <= 64
+
+        # 6. BackupManager sidecar metadata + fast list_snapshots()
+        bm = BackupManager(tmp_path / "bks")
+        info = bm.create_snapshot({"guild": 1, "items": [1, 2, 3]}, label="r3")
+        assert (tmp_path / "bks" / f"{info['name']}.meta.json").exists()
+        snaps = bm.list_snapshots()
+        assert len(snaps) == 1 and snaps[0]["sha256"] == info["sha256"]
+
+        # 7. AhoCorasickBlacklist caps + LocalFuzzySearchIndex upper-bound filter
+        bl = AhoCorasickBlacklist()
+        assert bl.add_pattern("x" * 300) is False
+        idx = LocalFuzzySearchIndex()
+        idx.add_document("d1", "Bohemian Rhapsody Queen")
+        assert len(idx.query("bohemian rhapsody", min_score=0.5)) == 1
+
 
 
 

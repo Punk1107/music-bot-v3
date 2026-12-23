@@ -830,18 +830,22 @@ class AdminCog(commands.Cog, name="Admin"):
         from storage import export_mbotpkg
         cfg = await self.bot.db.get_server_config(interaction.guild_id)
         playlists_meta = await self.bot.db.list_playlists(interaction.user.id, interaction.guild_id, include_public=True)
-        playlists = []
-        for pl in playlists_meta:
+        pl_sem = asyncio.Semaphore(8)
+
+        async def _load_one_pl(pl: dict) -> dict:
             pl_copy = dict(pl)
-            try:
-                owner_uid = int(pl_copy.get("user_id") or interaction.user.id)
-                pl_tracks = await self.bot.db.load_playlist(
-                    owner_uid, interaction.guild_id, str(pl_copy.get("name", "")), increment_play_count=False
-                )
-                pl_copy["tracks"] = [tr.to_dict() for tr in (pl_tracks or [])]
-            except Exception:
-                pl_copy["tracks"] = []
-            playlists.append(pl_copy)
+            async with pl_sem:
+                try:
+                    owner_uid = int(pl_copy.get("user_id") or interaction.user.id)
+                    pl_tracks = await self.bot.db.load_playlist(
+                        owner_uid, interaction.guild_id, str(pl_copy.get("name", "")), increment_play_count=False
+                    )
+                    pl_copy["tracks"] = [tr.to_dict() for tr in (pl_tracks or [])]
+                except Exception:
+                    pl_copy["tracks"] = []
+            return pl_copy
+
+        playlists = list(await asyncio.gather(*(_load_one_pl(pl) for pl in playlists_meta)))
         bundle = {
             "guild_id": interaction.guild_id,
             "server_config": cfg.to_dict() if cfg else {},

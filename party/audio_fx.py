@@ -18,6 +18,11 @@ import threading
 from collections import deque
 from typing import Optional, Sequence
 
+try:
+    import numpy as _np  # type: ignore[import-not-found]
+except ImportError:
+    _np = None  # type: ignore[assignment]
+
 PCM_SAMPLE_RATE = 48000
 PCM_CHANNELS = 2
 PCM_FRAME_BYTES = 3840  # 20 ms at 48 kHz, 16-bit stereo
@@ -45,6 +50,69 @@ def synthesize_sfx_pcm(sfx_name: str, sample_rate: int = PCM_SAMPLE_RATE) -> byt
 
 @functools.lru_cache(maxsize=16)
 def _synthesize_sfx_pcm_cached(key: str, sample_rate: int = PCM_SAMPLE_RATE) -> bytes:
+    if _np is not None:
+        if key == "ding":
+            dur = 0.45
+            n = int(sample_rate * dur)
+            t = _np.arange(n, dtype=_np.float32) / float(sample_rate)
+            env = _np.exp(-5.5 * t)
+            v = env * (
+                0.45 * _np.sin(2.0 * math.pi * 880.0 * t)
+                + 0.30 * _np.sin(2.0 * math.pi * 1760.0 * t)
+                + 0.15 * _np.sin(2.0 * math.pi * 2640.0 * t)
+            )
+            s = _np.clip(_np.rint(v * 20000.0), -32768, 32767).astype("<i2")
+            return _np.repeat(s, 2).tobytes()
+        if key == "airhorn":
+            dur = 0.65
+            n = int(sample_rate * dur)
+            t = _np.arange(n, dtype=_np.float32) / float(sample_rate)
+            env = _np.minimum(1.0, t / 0.02) * _np.where(t < 0.50, 1.0, _np.maximum(0.0, (dur - t) / 0.15))
+            raw = _np.zeros(n, dtype=_np.float32)
+            for f in (392.0, 493.88, 587.33, 783.99):
+                raw += _np.sin(2.0 * math.pi * f * t) + 0.35 * _np.sin(4.0 * math.pi * f * t)
+            v = _np.tanh((raw / 4.0) * 1.8) * env
+            s = _np.clip(_np.rint(v * 18000.0), -32768, 32767).astype("<i2")
+            return _np.repeat(s, 2).tobytes()
+        if key == "bassdrop":
+            dur = 0.85
+            n = int(sample_rate * dur)
+            t = _np.arange(n, dtype=_np.float32) / float(sample_rate)
+            freq = 160.0 * _np.exp(-2.1 * t) + 32.0
+            phase = _np.cumsum(2.0 * math.pi * freq / float(sample_rate))
+            v = _np.sin(phase) * _np.exp(-1.8 * t)
+            s = _np.clip(_np.rint(v * 22000.0), -32768, 32767).astype("<i2")
+            return _np.repeat(s, 2).tobytes()
+        if key == "drumroll":
+            dur = 0.90
+            n = int(sample_rate * dur)
+            t = _np.arange(n, dtype=_np.float32) / float(sample_rate)
+            rng_np = _np.random.default_rng(1337)
+            hit_rate = 10.0 + 18.0 * t
+            pulse = _np.maximum(0.0, _np.sin(math.pi * hit_rate * t)) ** 6
+            noise = rng_np.uniform(-1.0, 1.0, size=n).astype(_np.float32)
+            tone = _np.sin(2.0 * math.pi * 190.0 * t)
+            v = pulse * (0.65 * noise + 0.35 * tone) * _np.minimum(1.0, t / 0.25 + 0.3)
+            s = _np.clip(_np.rint(v * 18000.0), -32768, 32767).astype("<i2")
+            return _np.repeat(s, 2).tobytes()
+        if key == "scratch":
+            dur = 0.40
+            n = int(sample_rate * dur)
+            t = _np.arange(n, dtype=_np.float32) / float(sample_rate)
+            freq = 650.0 + 480.0 * _np.sin(2.0 * math.pi * 7.5 * t)
+            phase = _np.cumsum(2.0 * math.pi * freq / float(sample_rate))
+            env = _np.sin(math.pi * t / dur)
+            v = _np.tanh(_np.sin(phase) * 2.2) * env
+            s = _np.clip(_np.rint(v * 16000.0), -32768, 32767).astype("<i2")
+            return _np.repeat(s, 2).tobytes()
+        dur = 1.0
+        n = int(sample_rate * dur)
+        t = _np.arange(n, dtype=_np.float32) / float(sample_rate)
+        rng_np = _np.random.default_rng(42)
+        env = _np.sin(math.pi * t / dur) * (0.6 + 0.4 * _np.sin(2.0 * math.pi * 9.0 * t))
+        stereo = rng_np.uniform(-1.0, 1.0, size=(n, 2)).astype(_np.float32) * (env[:, None] * 14000.0)
+        return _np.clip(_np.rint(stereo), -32768, 32767).astype("<i2").tobytes()
+
     if key == "ding":
         dur = 0.45
         n = int(sample_rate * dur)

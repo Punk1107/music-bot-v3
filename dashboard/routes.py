@@ -87,11 +87,20 @@ class DashboardRouter:
     # ── Web UI Handlers ───────────────────────────────────────────────────────
 
     async def handle_dashboard_page(self, request: web.Request) -> web.Response:
-        """Serve the self-contained offline Vanilla HTML/CSS/JS dashboard.
+        """Serve the self-contained offline Vanilla HTML/CSS/JS dashboard with ETag/304 & Cache-Control.
         Never exposes API_SECRET to unauthenticated requests."""
+        import hashlib
         page_secret = config.API_SECRET if (config.API_SECRET and self._check_auth(request)) else ""
         html = render_dashboard_html(port=config.WEB_PORT, api_secret=page_secret)
-        return web.Response(text=html, content_type="text/html")
+        etag = f'"{hashlib.sha256(html.encode("utf-8")).hexdigest()[:16]}"'
+        cache_ctrl = "private, no-store" if page_secret else "no-cache"
+        if request.headers.get("If-None-Match") == etag:
+            return web.Response(status=304, headers={"ETag": etag, "Cache-Control": cache_ctrl})
+        return web.Response(
+            text=html,
+            content_type="text/html",
+            headers={"ETag": etag, "Cache-Control": cache_ctrl},
+        )
 
     async def handle_ws(self, request: web.Request) -> web.WebSocketResponse:
         """Handle dashboard WebSocket connection."""
@@ -325,31 +334,34 @@ class DashboardRouter:
     # ── Gen 6.0 Domain 5: PWA & Studio v3 Handlers ───────────────────────────
 
     async def handle_manifest(self, request: web.Request) -> web.Response:
-        """Feature 5.2: Self-hosted PWA manifest.json."""
+        """Feature 5.2: Self-hosted PWA manifest.json with ETag/304."""
+        import hashlib
         from dashboard.pwa import PWA_MANIFEST_JSON
-        return web.Response(
-            text=PWA_MANIFEST_JSON,
-            content_type="application/manifest+json",
-            headers={"Cache-Control": "public, max-age=3600"},
-        )
+        etag = f'"{hashlib.sha256(PWA_MANIFEST_JSON.encode("utf-8")).hexdigest()[:16]}"'
+        headers = {"Cache-Control": "public, max-age=3600", "ETag": etag}
+        if request.headers.get("If-None-Match") == etag:
+            return web.Response(status=304, headers=headers)
+        return web.Response(text=PWA_MANIFEST_JSON, content_type="application/manifest+json", headers=headers)
 
     async def handle_service_worker(self, request: web.Request) -> web.Response:
-        """Feature 5.2: Self-hosted offline-first Service Worker sw.js."""
+        """Feature 5.2: Self-hosted offline-first Service Worker sw.js with ETag/304."""
+        import hashlib
         from dashboard.pwa import PWA_SERVICE_WORKER_JS
-        return web.Response(
-            text=PWA_SERVICE_WORKER_JS,
-            content_type="application/javascript",
-            headers={"Service-Worker-Allowed": "/", "Cache-Control": "no-cache"},
-        )
+        etag = f'"{hashlib.sha256(PWA_SERVICE_WORKER_JS.encode("utf-8")).hexdigest()[:16]}"'
+        headers = {"Service-Worker-Allowed": "/", "Cache-Control": "no-cache", "ETag": etag}
+        if request.headers.get("If-None-Match") == etag:
+            return web.Response(status=304, headers=headers)
+        return web.Response(text=PWA_SERVICE_WORKER_JS, content_type="application/javascript", headers=headers)
 
     async def handle_pwa_icon(self, request: web.Request) -> web.Response:
-        """Feature 5.2: Self-hosted vector SVG app icon."""
+        """Feature 5.2: Self-hosted vector SVG app icon with ETag/304."""
+        import hashlib
         from dashboard.pwa import PWA_ICON_SVG
-        return web.Response(
-            text=PWA_ICON_SVG,
-            content_type="image/svg+xml",
-            headers={"Cache-Control": "public, max-age=86400"},
-        )
+        etag = f'"{hashlib.sha256(PWA_ICON_SVG.encode("utf-8")).hexdigest()[:16]}"'
+        headers = {"Cache-Control": "public, max-age=86400", "ETag": etag}
+        if request.headers.get("If-None-Match") == etag:
+            return web.Response(status=304, headers=headers)
+        return web.Response(text=PWA_ICON_SVG, content_type="image/svg+xml", headers=headers)
 
     async def api_waveform(self, request: web.Request) -> web.Response:
         """Feature 5.1: 128-bin peak waveform & Unicode micro-waveform."""

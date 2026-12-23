@@ -66,14 +66,19 @@ class AhoCorasickBlacklist:
         self._regexes: list[tuple[str, re.Pattern[str]]] = []
         self._root: _ACNode = _ACNode()
         self._dirty: bool = False
+        self._max_literals: int = 2000
+        self._max_literal_len: int = 256
+        self._max_regexes: int = 100
 
     def add_pattern(self, pattern: str, *, is_regex: bool = False) -> bool:
         cleaned = (pattern or "").strip()
         if not cleaned:
             return False
         if is_regex:
-            # ReDoS guard: reject overly long patterns or nested quantifiers like (a+)+
+            # ReDoS guard & cap: reject overly long patterns, nested quantifiers, or overflow
             if len(cleaned) > 200 or re.search(r"\([^)]*[+*?][^)]*\)[+*?{]", cleaned):
+                return False
+            if len(self._regexes) >= self._max_regexes and not any(raw == cleaned for raw, _ in self._regexes):
                 return False
             try:
                 comp = re.compile(cleaned, re.IGNORECASE)
@@ -82,8 +87,12 @@ class AhoCorasickBlacklist:
             if not any(raw == cleaned for raw, _ in self._regexes):
                 self._regexes.append((cleaned, comp))
             return True
+        if len(cleaned) > self._max_literal_len:
+            return False
         low = cleaned.lower()
         if low not in self._literals:
+            if len(self._literals) >= self._max_literals:
+                return False
             self._literals.append(low)
             self._dirty = True
         return True

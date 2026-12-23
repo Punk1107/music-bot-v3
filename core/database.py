@@ -4034,21 +4034,45 @@ class DatabaseManager:
         return badges
 
     async def get_badge_leaderboard(self, guild_id: int, limit: int = 10) -> list[dict]:
-        """Return top listeners ranked by total plays & completed tracks."""
+        """Return top listeners ranked by total plays & completed tracks (single-pass, zero N+1)."""
         rows = await self.get_history(guild_id, limit=1000)
         stats: dict[int, dict[str, int]] = {}
         for r in rows:
             uid = int(r.get("user_id") or 0)
             if not uid:
                 continue
-            b = stats.setdefault(uid, {"plays": 0, "completed": 0})
+            b = stats.setdefault(uid, {"plays": 0, "completed": 0, "night": 0, "bass": 0, "speed": 0})
             b["plays"] += 1
             if int(r.get("completed") or 0) == 1:
                 b["completed"] += 1
+            played_at = str(r.get("played_at") or "")
+            if len(played_at) >= 13:
+                try:
+                    hr = int(played_at[11:13])
+                    if hr >= 23 or hr < 5:
+                        b["night"] += 1
+                except ValueError:
+                    pass
+            td = str(r.get("track_data") or "").lower()
+            if any(k in td for k in ("bass", "edm", "dubstep", "phonk", "sub")):
+                b["bass"] += 1
+            if any(k in td for k in ("nightcore", "sped up", "dnb", "hardstyle", "1.5x")):
+                b["speed"] += 1
+
         ranked = sorted(stats.items(), key=lambda kv: (kv[1]["completed"], kv[1]["plays"]), reverse=True)[:limit]
         out: list[dict] = []
         for uid, st in ranked:
-            badges = await self.get_user_badges(guild_id, uid)
+            badges: list[dict] = []
+            if st["plays"] >= 5:
+                badges.append({"id": "resident_dj", "name": "🎧 Resident DJ", "desc": f"{st['plays']} tracks played"})
+            if st["completed"] >= 10:
+                badges.append({"id": "audiophile", "name": "💎 Audiophile", "desc": f"{st['completed']} full completions"})
+            if st["night"] >= 3:
+                badges.append({"id": "night_owl", "name": "🦉 Night Owl DJ", "desc": f"{st['night']} late-night sessions"})
+            if st["bass"] >= 3:
+                badges.append({"id": "bass_addict", "name": "🔊 Bass Addict", "desc": f"{st['bass']} heavy-bass tracks"})
+            if st["speed"] >= 2:
+                badges.append({"id": "speed_demon", "name": "⚡ Speed Demon", "desc": f"{st['speed']} high-tempo tracks"})
             out.append({
                 "user_id": uid,
                 "plays": st["plays"],

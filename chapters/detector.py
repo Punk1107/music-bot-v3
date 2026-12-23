@@ -305,6 +305,7 @@ async def detect_silence_chapters(
         cmd = [
             "ffmpeg",
             "-hide_banner",
+            "-nostdin",
             "-nostats",
             "-reconnect", "1",
             "-reconnect_streamed", "1",
@@ -312,6 +313,8 @@ async def detect_silence_chapters(
             *build_ffmpeg_header_args(http_headers, quote=False),
             "-i", stream_url,
             "-vn",
+            "-ac", "1",
+            "-ar", "8000",
             "-af", f"silencedetect=n={noise_db}dB:d={min_silence_sec}",
             "-f", "null",
             "-",

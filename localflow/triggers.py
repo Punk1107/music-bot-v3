@@ -168,23 +168,27 @@ def verify_hmac_webhook(secret: str, body: bytes, signature_header: str) -> bool
 
 class TokenBucketLimiter:
     """
-    Feature 8.11: Continuous Token Bucket math:
+    Feature 8.11: Continuous Token Bucket math with bounded LRU memory:
       T(t) = min(C, T(t₀) + r · (t - t₀))
     """
 
-    def __init__(self, capacity: float = 5.0, refill_rate: float = 1.0) -> None:
+    def __init__(self, capacity: float = 5.0, refill_rate: float = 1.0, max_buckets: int = 2048) -> None:
+        from collections import OrderedDict
         self.capacity = max(1.0, float(capacity))
         self.refill_rate = max(0.01, float(refill_rate))
-        self._buckets: Dict[str, Tuple[float, float]] = {}
+        self._max_buckets = max(64, int(max_buckets))
+        self._buckets: OrderedDict[str, Tuple[float, float]] = OrderedDict()
 
     def allow(self, key: str, cost: float = 1.0, now: Optional[float] = None) -> bool:
         t = now if now is not None else time.monotonic()
-        if len(self._buckets) > 1024 and key not in self._buckets:
-            # Prune idle buckets that have fully refilled
-            stale = [k for k, (_, lt) in self._buckets.items() if (t - lt) * self.refill_rate >= self.capacity]
-            for sk in stale[:512]:
-                self._buckets.pop(sk, None)
-        tokens, last_t = self._buckets.get(key, (self.capacity, t))
+        entry = self._buckets.get(key)
+        if entry is None:
+            while len(self._buckets) >= self._max_buckets:
+                self._buckets.popitem(last=False)
+            tokens, last_t = self.capacity, t
+        else:
+            tokens, last_t = entry
+            self._buckets.move_to_end(key)
         tokens = min(self.capacity, tokens + self.refill_rate * max(0.0, t - last_t))
         if tokens >= cost:
             self._buckets[key] = (tokens - cost, t)
@@ -198,11 +202,14 @@ class TokenBucketLimiter:
 class CEPWindowAggregator:
     """
     Feature 8.31: Supports Tumbling, Sliding, and Session time windows over
-    live event streams (e.g. >= 3 skips within 120s sliding window).
+    live event streams with bounded LRU stream count & per-stream deque cap.
     """
 
-    def __init__(self) -> None:
-        self._streams: Dict[str, Deque[Tuple[float, Any]]] = defaultdict(deque)
+    def __init__(self, max_streams: int = 1024, max_events_per_stream: int = 512) -> None:
+        from collections import OrderedDict
+        self._max_streams = max(32, int(max_streams))
+        self._max_events = max(16, int(max_events_per_stream))
+        self._streams: OrderedDict[str, Deque[Tuple[float, Any]]] = OrderedDict()
 
     def push_and_evaluate(
         self,
@@ -216,11 +223,14 @@ class CEPWindowAggregator:
         now: Optional[float] = None,
     ) -> dict:
         t = now if now is not None else time.monotonic()
-        if len(self._streams) > 512 and stream_key not in self._streams:
-            empty_keys = [k for k, d in self._streams.items() if not d or (t - d[-1][0]) > max(window_seconds, 600.0)]
-            for ek in empty_keys[:256]:
-                self._streams.pop(ek, None)
-        dq = self._streams[stream_key]
+        dq = self._streams.get(stream_key)
+        if dq is None:
+            while len(self._streams) >= self._max_streams:
+                self._streams.popitem(last=False)
+            dq = deque(maxlen=self._max_events)
+            self._streams[stream_key] = dq
+        else:
+            self._streams.move_to_end(stream_key)
 
         if window_mode == "session":
             if dq and (t - dq[-1][0]) > session_gap_seconds:
@@ -251,14 +261,15 @@ class CEPWindowAggregator:
 
 class IdempotencyGuard:
     """
-    Feature 8.35: Deterministic O(1) TTL deduplication guard:
+    Feature 8.35: Deterministic O(1) TTL deduplication guard with bounded LRU memory:
       key = SHA256(flow_id || event_key || time_bucket)
-    Prevents webhook retries or gateway replays from double-executing side effects.
     """
 
-    def __init__(self, default_ttl: float = 300.0) -> None:
+    def __init__(self, default_ttl: float = 300.0, max_entries: int = 4096) -> None:
+        from collections import OrderedDict
         self.default_ttl = float(default_ttl)
-        self._seen: Dict[str, float] = {}
+        self._max_entries = max(64, int(max_entries))
+        self._seen: OrderedDict[str, float] = OrderedDict()
 
     def check_and_mark(
         self,
@@ -270,14 +281,15 @@ class IdempotencyGuard:
     ) -> bool:
         """Return True if this is a NEW execution (allowed); False if duplicate."""
         t = now if now is not None else time.monotonic()
-        # Opportunistic cleanup
-        if len(self._seen) > 1024:
-            self._seen = {k: exp for k, exp in self._seen.items() if exp > t}
-
         digest = hashlib.sha256(f"{flow_id}|{event_key}|{bucket}".encode("utf-8")).hexdigest()
         exp = self._seen.get(digest)
-        if exp is not None and exp > t:
-            return False
+        if exp is not None:
+            if exp > t:
+                self._seen.move_to_end(digest)
+                return False
+            self._seen.pop(digest, None)
+        while len(self._seen) >= self._max_entries:
+            self._seen.popitem(last=False)
         self._seen[digest] = t + (ttl if ttl is not None else self.default_ttl)
         return True
 

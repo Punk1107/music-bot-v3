@@ -250,7 +250,11 @@ class QueueCog(commands.Cog, name="Queue"):
             return
 
         now    = player.now_playing
-        color  = await get_dominant_color(now.thumbnail if now else None, self.bot.http_session)
+        color  = getattr(player, "_cached_base_color", None) if now else None
+        if not color:
+            color = await get_dominant_color(now.thumbnail if now else None, self.bot.http_session)
+            if now:
+                player._cached_base_color = color
         embed  = queue_embed(player, page, color=color, locale=locale)
         view   = QueueView(self.bot, interaction.guild_id, page)
         await interaction.followup.send(embed=embed, view=view)

@@ -993,15 +993,6 @@ class MusicCog(commands.Cog, name="Music"):
 
         player = self.bot.get_player(interaction.guild_id)
 
-        # Check per_user_limit
-        if player.per_user_limit > 0 and player.user_track_count(interaction.user.id) >= player.per_user_limit:
-            locale = await get_locale(interaction.guild_id, self.bot.db)
-            await interaction.followup.send(
-                embed=error_embed("Queue Limit Reached", t("queue.user_limit_exceeded", locale, limit=player.per_user_limit)),
-                ephemeral=True,
-            )
-            return
-
         track.requested_by_id   = interaction.user.id
         track.requested_by_name = interaction.user.display_name
 
@@ -1273,9 +1264,15 @@ class MusicCog(commands.Cog, name="Music"):
     ) -> list[app_commands.Choice]:
         if interaction.guild_id is None:
             return []
-        suggestions = await self.bot.db.get_fast_autocomplete(
-            interaction.guild_id, interaction.user.id, prefix=current, limit=25
-        )
+        try:
+            suggestions = await asyncio.wait_for(
+                self.bot.db.get_fast_autocomplete(
+                    interaction.guild_id, interaction.user.id, prefix=current, limit=25
+                ),
+                timeout=2.0,
+            )
+        except (asyncio.TimeoutError, Exception):
+            return []
         return [app_commands.Choice(name=s["name"][:100], value=s["value"][:100]) for s in suggestions]
 
     @app_commands.command(name="playnext", description="Insert a track to play next immediately after the current song")
@@ -1462,9 +1459,15 @@ class MusicCog(commands.Cog, name="Music"):
     ) -> list[app_commands.Choice]:
         if interaction.guild_id is None:
             return []
-        suggestions = await self.bot.db.get_fast_autocomplete(
-            interaction.guild_id, interaction.user.id, prefix=current, limit=25
-        )
+        try:
+            suggestions = await asyncio.wait_for(
+                self.bot.db.get_fast_autocomplete(
+                    interaction.guild_id, interaction.user.id, prefix=current, limit=25
+                ),
+                timeout=2.0,
+            )
+        except (asyncio.TimeoutError, Exception):
+            return []
         return [app_commands.Choice(name=s["name"][:100], value=s["value"][:100]) for s in suggestions]
 
     @app_commands.command(name="search", description="Search YouTube and choose from results")
@@ -1508,9 +1511,15 @@ class MusicCog(commands.Cog, name="Music"):
     ) -> list[app_commands.Choice]:
         if interaction.guild_id is None:
             return []
-        suggestions = await self.bot.db.get_fast_autocomplete(
-            interaction.guild_id, interaction.user.id, prefix=current, limit=25
-        )
+        try:
+            suggestions = await asyncio.wait_for(
+                self.bot.db.get_fast_autocomplete(
+                    interaction.guild_id, interaction.user.id, prefix=current, limit=25
+                ),
+                timeout=2.0,
+            )
+        except (asyncio.TimeoutError, Exception):
+            return []
         return [app_commands.Choice(name=s["name"][:100], value=s["value"][:100]) for s in suggestions]
 
     @app_commands.command(name="pause", description="Pause playback")

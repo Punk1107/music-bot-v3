@@ -291,6 +291,10 @@ class LocalFuzzySearchIndex:
             d_norm_l2 = math.sqrt(d_sq)
             cos_sim = dot / (q_norm_l2 * d_norm_l2) if (q_norm_l2 > 1e-9 and d_norm_l2 > 1e-9) else 0.0
 
+            # Mathematical upper bound: even if dl_sim == 1.0, score cannot exceed 0.6*cos_sim + 0.4
+            if 0.6 * cos_sim + 0.4 < min_score:
+                continue
+
             d_text = self._doc_norm[doc_id]
             max_len = max(len(q_norm), len(d_text), 1)
             dl_sim = 1.0 - (damerau_levenshtein(q_norm, d_text) / max_len)

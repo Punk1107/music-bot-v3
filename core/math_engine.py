@@ -90,6 +90,11 @@ class MathOptimizationHub:
         hll.add(track_url)
         return hll.estimate()
 
+    def remove_guild(self, guild_id: int) -> None:
+        """Drop per-guild HyperLogLog registers when leaving a server."""
+        self.listener_hll.pop(guild_id, None)
+        self.track_hll.pop(guild_id, None)
+
 
 __all__ = [
     "MathOptimizationHub",

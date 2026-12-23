@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import array
 import asyncio
+import functools
 import logging
 import math
 import statistics
@@ -27,6 +28,11 @@ from dataclasses import dataclass, field
 from typing import Optional, Sequence
 
 from dsp.math_ops import fft_radix2
+
+try:
+    import numpy as _np  # type: ignore[import-not-found]
+except ImportError:
+    _np = None  # type: ignore[assignment]
 
 logger = logging.getLogger(__name__)
 
@@ -294,6 +300,19 @@ _CAMELOT_MINOR: dict[int, tuple[int, str]] = {
 }
 
 
+@functools.lru_cache(maxsize=16)
+def _chroma_bin_lut(n_bins: int, sample_rate: float, fft_size: int) -> tuple[tuple[int, int], ...]:
+    """Cached (bin_idx, pitch_class) lookup table eliminating per-frame math.log2 calls."""
+    bin_hz = sample_rate / float(fft_size)
+    lut: list[tuple[int, int]] = []
+    for k in range(1, n_bins):
+        freq = k * bin_hz
+        if 65.0 <= freq <= 2200.0:
+            midi = 69.0 + 12.0 * math.log2(freq / 440.0)
+            lut.append((k, int(round(midi)) % 12))
+    return tuple(lut)
+
+
 def compute_chroma_frame(
     mag_spectrum: Sequence[float],
     sample_rate: float = 8000.0,
@@ -301,17 +320,10 @@ def compute_chroma_frame(
 ) -> list[float]:
     """Project FFT magnitude bins onto a 12-bin Pitch Class Profile c ∈ R^12."""
     chroma = [0.0] * 12
-    bin_hz = sample_rate / float(fft_size)
-    for k in range(1, len(mag_spectrum)):
-        freq = k * bin_hz
-        if freq < 65.0 or freq > 2200.0:
-            continue
+    for k, pc in _chroma_bin_lut(len(mag_spectrum), sample_rate, fft_size):
         mag = mag_spectrum[k]
-        if mag <= 1e-9:
-            continue
-        midi = 69.0 + 12.0 * math.log2(freq / 440.0)
-        pc = int(round(midi)) % 12
-        chroma[pc] += mag * mag
+        if mag > 1e-9:
+            chroma[pc] += mag * mag
     norm = math.sqrt(sum(v * v for v in chroma))
     if norm > 1e-12:
         chroma = [v / norm for v in chroma]
@@ -578,13 +590,24 @@ def compute_dr_score(
 
     block_rms: list[float] = []
     block_peaks: list[float] = []
-    for start in range(0, len(samples) - block_samples + 1, block_samples):
-        blk = samples[start : start + block_samples]
-        rms = math.sqrt(sum(x * x for x in blk) / len(blk))
-        pk = max(abs(x) for x in blk)
-        if rms > 1e-7:
-            block_rms.append(rms)
-            block_peaks.append(pk)
+    if _np is not None:
+        arr = _np.asarray(samples, dtype=_np.float32)
+        n_blocks = len(arr) // block_samples
+        if n_blocks > 0:
+            blocks = arr[: n_blocks * block_samples].reshape(n_blocks, block_samples)
+            rms_arr = _np.sqrt(_np.mean(blocks * blocks, axis=1))
+            pk_arr = _np.max(_np.abs(blocks), axis=1)
+            mask = rms_arr > 1e-7
+            block_rms = rms_arr[mask].tolist()
+            block_peaks = pk_arr[mask].tolist()
+    else:
+        for start in range(0, len(samples) - block_samples + 1, block_samples):
+            blk = samples[start : start + block_samples]
+            rms = math.sqrt(sum(x * x for x in blk) / len(blk))
+            pk = max(abs(x) for x in blk)
+            if rms > 1e-7:
+                block_rms.append(rms)
+                block_peaks.append(pk)
 
     if not block_rms:
         return (0, "Silence", 0.0)

@@ -32,6 +32,11 @@ class SeekService:
         self._hot_reload_locks: dict[int, asyncio.Lock] = {}
         self._hot_reload_pending: dict[int, Optional[int]] = {}
 
+    def remove_guild(self, guild_id: int) -> None:
+        """Drop per-guild hot-reload lock state when leaving a server."""
+        self._hot_reload_locks.pop(guild_id, None)
+        self._hot_reload_pending.pop(guild_id, None)
+
     async def seek_to(self, guild_id: int, target_seconds: int) -> bool:
         """
         Seamlessly seek the current audio playback to target_seconds.

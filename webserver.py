@@ -489,9 +489,11 @@ class WebServer:
         logger.debug("WebSocket client connected (%d total)", len(self._ws_clients))
         try:
             stats = await self._build_stats()
-            await ws.send_json(stats)
+            await asyncio.wait_for(ws.send_json(stats), timeout=2.0)
             async for _ in ws:
                 pass
+        except (asyncio.TimeoutError, ConnectionResetError):
+            pass
         finally:
             self._ws_clients.discard(ws)
             logger.debug("WebSocket client disconnected (%d remaining)", len(self._ws_clients))

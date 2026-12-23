@@ -142,11 +142,19 @@
       this.render();
     }
 
+    scheduleRender() {
+      if (this._rafId) return;
+      this._rafId = requestAnimationFrame(() => {
+        this._rafId = null;
+        this.render();
+      });
+    }
+
     // 8.3 Live WebSocket Execution Token pulse
     onExecutionToken(tok) {
       if (!tok || !tok.node_id) return;
       this.activeTokens[tok.node_id] = { status: tok.status, ts: Date.now() };
-      this.render();
+      this.scheduleRender();
     }
 
     _bindEvents() {
@@ -154,7 +162,7 @@
         e.preventDefault();
         const factor = e.deltaY < 0 ? 1.1 : 0.9;
         this.scale = Math.max(0.4, Math.min(2.5, this.scale * factor));
-        this.render();
+        this.scheduleRender();
       }, { passive: false });
 
       this.canvas.addEventListener('mousedown', (e) => {
@@ -174,6 +182,7 @@
       });
 
       this.canvas.addEventListener('mousemove', (e) => {
+        if (!this.dragNode && !this.panning) return;
         const r = this.canvas.getBoundingClientRect();
         const sx = e.clientX - r.left;
         const sy = e.clientY - r.top;
@@ -185,11 +194,11 @@
           const off = this.dragOffset || [0, 0];
           this.dragNode.x = Math.round((wx - off[0]) / this.gridSize) * this.gridSize;
           this.dragNode.y = Math.round((wy - off[1]) / this.gridSize) * this.gridSize;
-          this.render();
+          this.scheduleRender();
         } else if (this.panning) {
           this.tx += dx;
           this.ty += dy;
-          this.render();
+          this.scheduleRender();
         }
       });
 
@@ -210,10 +219,15 @@
       ctx.save();
       ctx.setTransform(this.scale, 0, 0, this.scale, this.tx, this.ty);
 
-      // Snap-to-grid dots
+      // Viewport-clamped snap-to-grid dots (supports negative pan & prevents zoom-out overdraw)
+      const step = this.scale < 0.6 ? this.gridSize * 2 : this.gridSize;
+      const minX = Math.floor((-this.tx / this.scale) / step) * step;
+      const maxX = Math.ceil(((w - this.tx) / this.scale) / step) * step;
+      const minY = Math.floor((-this.ty / this.scale) / step) * step;
+      const maxY = Math.ceil(((h - this.ty) / this.scale) / step) * step;
       ctx.fillStyle = 'rgba(139, 148, 158, 0.2)';
-      for (let gx = 0; gx < w / this.scale + 200; gx += this.gridSize) {
-        for (let gy = 0; gy < h / this.scale + 200; gy += this.gridSize) {
+      for (let gx = minX; gx <= maxX; gx += step) {
+        for (let gy = minY; gy <= maxY; gy += step) {
           ctx.fillRect(gx, gy, 1.5, 1.5);
         }
       }

@@ -157,12 +157,31 @@ class BackupManager:
         }
         path = self.backup_dir / name
         path.write_text(json.dumps(wrapper, ensure_ascii=False, indent=2), encoding="utf-8")
-        return {"name": name, "path": str(path), "sha256": checksum, "bytes": path.stat().st_size}
+        size_bytes = path.stat().st_size
+        # Write tiny metadata sidecar so list_snapshots() never parses full backup payloads
+        meta = {"name": name, "created_at": wrapper["created_at"], "sha256": checksum, "bytes": size_bytes}
+        try:
+            (self.backup_dir / f"{name}.meta.json").write_text(json.dumps(meta), encoding="utf-8")
+        except OSError:
+            pass
+        return {"name": name, "path": str(path), "sha256": checksum, "bytes": size_bytes}
 
     def list_snapshots(self) -> List[dict]:
         snaps: List[dict] = []
         for p in sorted(self.backup_dir.glob("snapshot_*.json"), reverse=True):
+            if p.name.endswith(".meta.json"):
+                continue
             try:
+                sidecar = self.backup_dir / f"{p.name}.meta.json"
+                if sidecar.exists():
+                    meta = json.loads(sidecar.read_text(encoding="utf-8"))
+                    snaps.append({
+                        "name": p.name,
+                        "created_at": meta.get("created_at", ""),
+                        "sha256": meta.get("sha256", ""),
+                        "bytes": meta.get("bytes", p.stat().st_size),
+                    })
+                    continue
                 data = json.loads(p.read_text(encoding="utf-8"))
                 snaps.append({
                     "name": p.name,

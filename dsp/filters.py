@@ -308,9 +308,7 @@ def build_beatmatch_complex_stage(
     seg_ratios: list[float] = []
     for k in range(n_segs):
         t_mid = (k + 0.5) * seg_dur
-        # Smoothstep from 1/ratio -> 1.0
-        alpha = smoothstep_tempo_ratio(t_mid, win, bpm_b, bpm_a, fold_octave=True)
-        # Invert direction: at t=0 alpha=1/ratio (matches A), at t=T alpha=1.0 (native B)
+        # Smoothstep from 1/ratio (matches A) -> 1.0 (native B)
         u = t_mid / win
         s = 3.0 * u * u - 2.0 * u * u * u
         start_tempo = 1.0 / ratio

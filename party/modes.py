@@ -132,7 +132,14 @@ class CrowdHypeMeter:
         self._peak_callbacks: list[Callable[[float, Optional[str]], None]] = []
 
     def register_peak_callback(self, cb: Callable[[float, Optional[str]], None]) -> None:
-        self._peak_callbacks.append(cb)
+        if cb not in self._peak_callbacks and len(self._peak_callbacks) < 32:
+            self._peak_callbacks.append(cb)
+
+    def unregister_peak_callback(self, cb: Callable[[float, Optional[str]], None]) -> None:
+        try:
+            self._peak_callbacks.remove(cb)
+        except ValueError:
+            pass
 
     def current_score(self, now: Optional[float] = None) -> float:
         """Evaluate H(t) with continuous exponential decay."""

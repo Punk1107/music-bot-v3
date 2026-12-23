@@ -13,6 +13,7 @@ Features:
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import logging
 import math
@@ -77,6 +78,11 @@ class SharedMemoryAudioCache:
             shm = shared_memory.SharedMemory(create=True, size=size)
 
         if shm.buf is None:
+            try:
+                shm.close()
+                shm.unlink()
+            except Exception:
+                pass
             return False
         shm.buf[:size] = data
         self._entries[key] = (shm, size, time.monotonic())
@@ -288,6 +294,10 @@ class DoubleBufferHandover:
         wrapped = PrebufferedAudioSource(ring, source)
         self._staged[guild_id] = (track_url, wrapped, (time.perf_counter() - t0) * 1000.0)
         return filled
+
+    async def async_stage_source(self, guild_id: int, track_url: str, source: discord.AudioSource) -> int:
+        """Non-blocking async wrapper for stage_source() running pre-fill on a worker thread."""
+        return await asyncio.to_thread(self.stage_source, guild_id, track_url, source)
 
     def pop_staged(self, guild_id: int, track_url: str) -> Optional[PrebufferedAudioSource]:
         """Atomically pop a staged pre-buffered source if it matches `track_url`."""

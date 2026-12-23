@@ -1490,20 +1490,26 @@ class CleanBoardControlView(discord.ui.View):
             except Exception:
                 pass
         embed = request_channel_board_embed(player, locale=locale)
-        old_bv = getattr(player, "_board_view", None)
-        if old_bv is not None and old_bv is not self and hasattr(old_bv, "stop"):
-            try:
-                old_bv.stop()
-            except Exception:
-                pass
-        fresh_view = CleanBoardControlView(self.bot, gid, paused=paused_override)
-        player._board_view = fresh_view
-        if not interaction.response.is_done():
-            await interaction.response.edit_message(embed=embed, view=fresh_view)
-        else:
-            try:
-                if interaction.message:
-                    await interaction.message.edit(embed=embed, view=fresh_view)
-            except Exception:
-                pass
+        board_lock = getattr(player, "_board_lock", None)
+        if board_lock is None:
+            import asyncio as _asyncio
+            board_lock = _asyncio.Lock()
+            player._board_lock = board_lock
+        async with board_lock:
+            old_bv = getattr(player, "_board_view", None)
+            if old_bv is not None and old_bv is not self and hasattr(old_bv, "stop"):
+                try:
+                    old_bv.stop()
+                except Exception:
+                    pass
+            fresh_view = CleanBoardControlView(self.bot, gid, paused=paused_override)
+            player._board_view = fresh_view
+            if not interaction.response.is_done():
+                await interaction.response.edit_message(embed=embed, view=fresh_view)
+            else:
+                try:
+                    if interaction.message:
+                        await interaction.message.edit(embed=embed, view=fresh_view)
+                except Exception:
+                    pass
 

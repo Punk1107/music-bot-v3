@@ -81,12 +81,22 @@ class QuizSession:
         self.correct_index: int = 0
         self.round_winner_id: Optional[int] = None
         self.answered_users: set[int] = set()
+        self._used_urls: set[str] = set()
 
     async def prepare_round(self) -> Optional[dict]:
-        """Fetch a random track and 3 distractors for the next round."""
-        track = await self.bot.db.get_random_quiz_track(self.guild_id, source=self.source)
+        """Fetch a random track (avoiding consecutive repeats) and 3 distractors for the next round."""
+        track = None
+        for _ in range(4):
+            cand = await self.bot.db.get_random_quiz_track(self.guild_id, source=self.source)
+            if not cand:
+                break
+            track = cand
+            if cand.url not in self._used_urls:
+                break
         if not track:
             return None
+        if track.url:
+            self._used_urls.add(track.url)
 
         self.current_track = track
         self.round_active = True

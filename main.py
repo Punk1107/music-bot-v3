@@ -411,8 +411,8 @@ class MusicBot(commands.Bot):
         self._memory_leak_detect.start()  # Stability: memory leak detection every 30 min
         self._dead_task_watchdog.start()  # Stability: dead task detector every 60 s
 
-        # Tier-S+ F13: Warm FFmpeg pool
-        asyncio.create_task(self.ffmpeg_pool.initialise())
+        # Tier-S+ F13: Warm FFmpeg pool (tracked so clean shutdown cancels it)
+        self.track_task(self.ffmpeg_pool.initialise(), name="ffmpeg_pool_init")
 
         # Tier Performance F34: Startup self-test (runs concurrently, non-blocking)
         asyncio.create_task(self._run_startup_self_test())
@@ -674,6 +674,8 @@ class MusicBot(commands.Bot):
             ("localflow", "remove_guild"),
             ("voice_ducker", "clear_guild"),
             ("radio_watchdog", "unregister"),
+            ("math_core", "remove_guild"),
+            ("seek", "remove_guild"),
         ):
             svc = getattr(self, attr, None)
             fn = getattr(svc, method, None) if svc is not None else None
@@ -731,10 +733,15 @@ class MusicBot(commands.Bot):
                         player.now_playing = None
                     music_cog = _get_music_cog(self)
                     if music_cog:
+                        prev_res = getattr(player, "_delayed_resume_task", None)
+                        if prev_res is not None and not prev_res.done():
+                            prev_res.cancel()
                         async def _delayed_resume(gid: int) -> None:
                             await asyncio.sleep(2)
                             await music_cog._play_next(gid)
-                        self.track_task(_delayed_resume(guild.id), name=f"delayed_resume_{guild.id}")
+                        player._delayed_resume_task = self.track_task(
+                            _delayed_resume(guild.id), name=f"delayed_resume_{guild.id}"
+                        )
             return
 
         if member.bot:
@@ -870,7 +877,7 @@ class MusicBot(commands.Bot):
                             if hasattr(self, "update_clean_board"):
                                 self.track_task(self.update_clean_board(gid))
                             try:
-                                await _vc2.disconnect(force=True)
+                                await asyncio.wait_for(_vc2.disconnect(force=True), timeout=5.0)
                             except Exception:
                                 pass
                         _player.alone_since     = None
@@ -1367,7 +1374,7 @@ class MusicBot(commands.Bot):
                 if hasattr(self, "update_clean_board"):
                     self.track_task(self.update_clean_board(guild_id))
                 try:
-                    await vc.disconnect(force=True)
+                    await asyncio.wait_for(vc.disconnect(force=True), timeout=5.0)
                 except Exception:
                     pass
                 stale_guilds.append(guild_id)

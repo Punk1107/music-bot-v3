@@ -316,9 +316,14 @@ class ScopedSecretsVault:
         nonce = os.urandom(12)
         enc_key, mac_key = self._derive_keys(salt)
         pt = plaintext.encode("utf-8")
-        ct = self._stream_xor(enc_key, nonce, pt)
-        tag = hmac.new(mac_key, salt + nonce + ct, hashlib.sha256).digest()
-        token = base64.b64encode(salt + nonce + tag + ct).decode("ascii")
+        try:
+            from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+            ct = AESGCM(enc_key).encrypt(nonce, pt, salt)
+            token = "v2:" + base64.b64encode(salt + nonce + ct).decode("ascii")
+        except ImportError:
+            ct = self._stream_xor(enc_key, nonce, pt)
+            tag = hmac.new(mac_key, salt + nonce + ct, hashlib.sha256).digest()
+            token = base64.b64encode(salt + nonce + tag + ct).decode("ascii")
         self._encrypted_secrets[(guild_id, name)] = token
         if len(plaintext) >= 4:
             self._plaintext_cache_for_redaction.add(plaintext)
@@ -328,6 +333,15 @@ class ScopedSecretsVault:
         token = self._encrypted_secrets.get((guild_id, name))
         if not token:
             return None
+        if token.startswith("v2:"):
+            from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+            raw = base64.b64decode(token[3:].encode("ascii"))
+            salt, nonce, ct = raw[:16], raw[16:28], raw[28:]
+            enc_key, _ = self._derive_keys(salt)
+            try:
+                return AESGCM(enc_key).decrypt(nonce, ct, salt).decode("utf-8")
+            except Exception as exc:
+                raise ValueError("Secret vault authentication tag mismatch (tampered ciphertext)") from exc
         raw = base64.b64decode(token.encode("ascii"))
         salt, nonce, tag, ct = raw[:16], raw[16:28], raw[28:60], raw[60:]
         enc_key, mac_key = self._derive_keys(salt)

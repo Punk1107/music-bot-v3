@@ -17,9 +17,11 @@ logger = logging.getLogger(__name__)
 
 # Standard namespaces used in podcast RSS feeds
 _ITUNES_NS = "{http://www.itunes.com/dtds/podcast-1.0.dtd}"
-_PODCAST_CACHE: OrderedDict[str, tuple[PodcastShow, float]] = OrderedDict()
+_PODCAST_CACHE: OrderedDict[str, tuple[Optional[PodcastShow], float]] = OrderedDict()
 _PODCAST_CACHE_TTL = 300.0
+_PODCAST_NEG_TTL = 90.0
 _PODCAST_CACHE_MAX = 32
+_PODCAST_INFLIGHT: dict[str, asyncio.Future[Optional[PodcastShow]]] = {}
 
 
 @dataclass
@@ -146,15 +148,32 @@ def parse_podcast_xml(xml_content: Union[str, bytes]) -> Optional[PodcastShow]:
 async def fetch_and_parse_podcast(
     session: aiohttp.ClientSession, url: str
 ) -> Optional[PodcastShow]:
-    """Fetch RSS XML from URL and parse into a PodcastShow instance with bounded read & 5m LRU cache."""
+    """Fetch RSS XML from URL and parse into a PodcastShow instance with bounded read, coalescing & LRU cache."""
     now = time.monotonic()
     cached = _PODCAST_CACHE.get(url)
     if cached is not None:
         show_cached, ts = cached
-        if now - ts < _PODCAST_CACHE_TTL:
+        ttl = _PODCAST_CACHE_TTL if show_cached is not None else _PODCAST_NEG_TTL
+        if now - ts < ttl:
             _PODCAST_CACHE.move_to_end(url)
             return show_cached
         _PODCAST_CACHE.pop(url, None)
+
+    inflight = _PODCAST_INFLIGHT.get(url)
+    if inflight is not None and not inflight.done():
+        try:
+            return await asyncio.shield(inflight)
+        except Exception:
+            return None
+
+    loop = asyncio.get_running_loop()
+    fut: asyncio.Future[Optional[PodcastShow]] = loop.create_future()
+    _PODCAST_INFLIGHT[url] = fut
+
+    def _store(val: Optional[PodcastShow]) -> None:
+        if len(_PODCAST_CACHE) >= _PODCAST_CACHE_MAX:
+            _PODCAST_CACHE.popitem(last=False)
+        _PODCAST_CACHE[url] = (val, time.monotonic())
 
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) MusicBot/5.0 PodcastParser",
@@ -166,9 +185,15 @@ async def fetch_and_parse_podcast(
         async with session.get(url, headers=headers, timeout=timeout) as resp:
             if resp.status != 200:
                 logger.warning("Podcast fetch returned HTTP %d for %s", resp.status, url)
+                _store(None)
+                if not fut.done():
+                    fut.set_result(None)
                 return None
             if resp.content_length and resp.content_length > MAX_FEED_BYTES:
                 logger.warning("Podcast feed %s exceeds size limit (%d bytes)", url, resp.content_length)
+                _store(None)
+                if not fut.done():
+                    fut.set_result(None)
                 return None
             content = getattr(resp, "content", None)
             if content is not None and hasattr(content, "read"):
@@ -177,14 +202,21 @@ async def fetch_and_parse_podcast(
                 xml_bytes = await resp.read()
             if len(xml_bytes) > MAX_FEED_BYTES:
                 logger.warning("Podcast feed %s body exceeded size limit (%d bytes)", url, len(xml_bytes))
+                _store(None)
+                if not fut.done():
+                    fut.set_result(None)
                 return None
             show = await asyncio.to_thread(parse_podcast_xml, xml_bytes)
-            if show is not None:
-                if len(_PODCAST_CACHE) >= _PODCAST_CACHE_MAX:
-                    _PODCAST_CACHE.popitem(last=False)
-                _PODCAST_CACHE[url] = (show, time.monotonic())
+            _store(show)
+            if not fut.done():
+                fut.set_result(show)
             return show
     except Exception as exc:
         logger.error("Podcast fetch exception for %s: %s", url, exc)
+        if not fut.done():
+            fut.set_result(None)
         return None
+    finally:
+        if _PODCAST_INFLIGHT.get(url) is fut:
+            _PODCAST_INFLIGHT.pop(url, None)
 
