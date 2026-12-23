@@ -25,21 +25,26 @@ class MultiZoneFanoutHub:
     synchronized to a shared 20 ms monotonic clock anchor: t_n = t_0 + 0.020 * n.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, max_zones: int = 16) -> None:
+        self.max_zones: int = max(1, int(max_zones))
         self.active: bool = False
         self.clock_t0: float = 0.0
         self.frame_index: int = 0
+        self._last_frame_mono: float = 0.0
         # zone_channel_id -> bounded deque of (frame_index, timestamp_t_n, pcm_bytes)
         self._zones: dict[int, deque[tuple[int, float, bytes]]] = {}
 
     def add_zone(self, channel_id: int) -> None:
         cid = int(channel_id)
         if cid not in self._zones:
+            if len(self._zones) >= self.max_zones:
+                return
             self._zones[cid] = deque(maxlen=50)
         if not self.active:
             self.active = True
             self.clock_t0 = time.monotonic()
             self.frame_index = 0
+            self._last_frame_mono = self.clock_t0
 
     def remove_zone(self, channel_id: int) -> None:
         self._zones.pop(int(channel_id), None)
@@ -59,6 +64,12 @@ class MultiZoneFanoutHub:
         """Replicate a single decoded 20ms PCM frame to all K zones with shared clock t_n."""
         if not self.active or not self._zones:
             return self.frame_index, 0.0
+        now_m = time.monotonic()
+        # Resync clock anchor if playback paused or stalled > 200ms
+        if self._last_frame_mono > 0.0 and (now_m - self._last_frame_mono) > 0.200:
+            self.clock_t0 = now_m
+            self.frame_index = 0
+        self._last_frame_mono = now_m
         n = self.frame_index
         t_n = self.clock_t0 + 0.020 * n
         self.frame_index += 1
@@ -167,9 +178,10 @@ class StageChannelManager:
         if not isinstance(channel, discord.StageChannel):
             return result
 
-        # 1. Auto-unsuppress bot to become speaker
+        # 1. Auto-unsuppress bot to become speaker (only when suppressed)
         me = getattr(guild, "me", None)
-        if me is not None and hasattr(me, "edit"):
+        me_voice = getattr(me, "voice", None) if me is not None else None
+        if me is not None and hasattr(me, "edit") and getattr(me_voice, "suppress", True):
             try:
                 await me.edit(suppress=False)
                 result["unsuppressed"] = True

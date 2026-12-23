@@ -141,12 +141,19 @@ class MultiSourceRouter:
 
         kind = classify(url)
 
+        sem = getattr(self, "_stream_sem", None)
+        if sem is None:
+            import asyncio
+            sem = asyncio.Semaphore(4)
+            self._stream_sem = sem
+
         try:
             stream: Optional[str] = None
-            if kind in (SourceKind.SOUNDCLOUD, SourceKind.SOUNDCLOUD_SET):
-                stream = await self._sc.get_stream_url(url)
-            elif kind in (SourceKind.BANDCAMP_TRACK, SourceKind.BANDCAMP_ALBUM):
-                stream = await self._bc.get_stream_url(url)
+            async with sem:
+                if kind in (SourceKind.SOUNDCLOUD, SourceKind.SOUNDCLOUD_SET):
+                    stream = await self._sc.get_stream_url(url)
+                elif kind in (SourceKind.BANDCAMP_TRACK, SourceKind.BANDCAMP_ALBUM):
+                    stream = await self._bc.get_stream_url(url)
             if stream:
                 if track_obj is not None:
                     track_obj.stream_url_cache   = stream

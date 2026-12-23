@@ -293,12 +293,13 @@ class DashboardWebSocketManager:
         ]
         if not targets:
             return
+        from core.fast_json import dumps_str as _fast_dumps
         msg = {
             "type": "guild_state",
             "guild_id": str(guild_id),
             "data": state,
         }
-        payload = json.dumps(msg, separators=(",", ":"))
+        payload = _fast_dumps(msg)
         dead: set[web.WebSocketResponse] = set()
 
         async def _send_one(ws: web.WebSocketResponse) -> None:
@@ -331,12 +332,14 @@ class DashboardWebSocketManager:
 
                 # Collect unique active subscribed guild IDs
                 active_gids = {gid for gid in list(self._client_guilds.values()) if gid}
-
+                coros = []
                 for gid in active_gids:
                     state = self.service.get_guild_state(gid)
                     # Only broadcast if track is playing
                     if state.get("is_playing"):
-                        await self.broadcast_guild_state(gid, state)
+                        coros.append(self.broadcast_guild_state(gid, state))
+                if coros:
+                    await asyncio.gather(*coros, return_exceptions=True)
             except asyncio.CancelledError:
                 return
             except Exception as exc:

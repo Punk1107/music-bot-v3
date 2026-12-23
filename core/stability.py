@@ -590,6 +590,10 @@ class MemoryLeakDetector:
                 anomalies.append(f"tasks +{task_delta} in {elapsed_min:.0f}min")
 
             if anomalies:
+                if not snap.top_types:
+                    gc_objs = gc.get_objects()
+                    snap.gc_objects = len(gc_objs)
+                    snap.top_types = dict(Counter(type(o).__name__ for o in gc_objs).most_common(8))
                 logger.warning(
                     "🚨 MemLeak ANOMALY detected — %s | Top objects: " + str(snap.top_types),
                     " | ".join(anomalies),

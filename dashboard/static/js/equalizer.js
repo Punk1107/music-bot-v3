@@ -180,15 +180,25 @@
 
     _renderEffectsBoard(effects) {
       if (!this.effectsGrid) return;
+      const esc = (s) => String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
+      const idSig = effects.map((e) => e.id).join('|');
+      if (this._lastEffectIds === idSig && this.effectsGrid.children.length === effects.length) {
+        const activeSet = new Set(effects.filter((e) => e.enabled).map((e) => String(e.id)));
+        this.effectsGrid.querySelectorAll('.effect-card').forEach((card) => {
+          card.classList.toggle('active', activeSet.has(card.getAttribute('data-effect')));
+        });
+        return;
+      }
+      this._lastEffectIds = idSig;
       this.effectsGrid.innerHTML = effects
         .map(
           (eff) => `
-        <div class="effect-card ${eff.enabled ? 'active' : ''}" data-effect="${eff.id}" title="${eff.name}">
+        <div class="effect-card ${eff.enabled ? 'active' : ''}" data-effect="${esc(eff.id)}" title="${esc(eff.name)}">
           <div class="effect-card-top">
-            <span class="effect-icon">${eff.name.split(' ')[0] || '🎵'}</span>
+            <span class="effect-icon">${esc(String(eff.name || '').split(' ')[0] || '🎵')}</span>
             <div class="led-indicator"></div>
           </div>
-          <span class="effect-name">${eff.name.replace(/^[^\s]+\s*/, '')}</span>
+          <span class="effect-name">${esc(String(eff.name || '').replace(/^[^\s]+\s*/, ''))}</span>
         </div>`
         )
         .join('');
@@ -196,10 +206,13 @@
 
     _renderPresetsDropdown(presets) {
       if (!this.presetSelect) return;
+      const filtered = presets.filter((p) => !String(p).startsWith('__'));
+      const sig = filtered.join('|');
+      if (this._lastPresetSig === sig) return;
+      this._lastPresetSig = sig;
       const esc = (s) => String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
       const cur = this.presetSelect.value;
-      this.presetSelect.innerHTML = presets
-        .filter((p) => !String(p).startsWith('__'))
+      this.presetSelect.innerHTML = filtered
         .map((p) => `<option value="${esc(p)}">${esc(p.charAt(0).toUpperCase() + p.slice(1))}</option>`)
         .join('');
       if (cur) this.presetSelect.value = cur;

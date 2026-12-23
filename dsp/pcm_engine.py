@@ -22,6 +22,11 @@ from typing import Any, Callable, Optional
 
 import discord
 
+try:
+    import numpy as _np  # type: ignore[import-not-found]
+except ImportError:
+    _np = None  # type: ignore[assignment]
+
 from dsp import DSPState
 from dsp.math_ops import (
     estimate_bpm_autocorr,
@@ -219,28 +224,43 @@ class PsychoacousticPCMTransformer(discord.AudioSource):
         # ── Fast-path bypass when no sample mutation is needed ───────────────
         apply_duck = self._duck_gain < 0.995
         if apply_duck or need_phase_clamp:
-            mut_samples = _get_samples()
-            if mut_samples is not None:
+            if _np is not None and usable >= 4:
                 g = self._duck_gain if apply_duck else 1.0
-                # If phase guard triggered (ρ_LR < -0.25), attenuate side channel S=(L-R)/2 to 35%
-                side_scale = 0.35 if need_phase_clamp else 1.0
-
                 if need_phase_clamp:
-                    for i in range(0, len(mut_samples), 2):
-                        l_in = mut_samples[i]
-                        r_in = mut_samples[i + 1]
-                        mid = 0.5 * (l_in + r_in)
-                        side = 0.5 * (l_in - r_in) * side_scale
-                        l_out = int((mid + side) * g)
-                        r_out = int((mid - side) * g)
-                        mut_samples[i] = 32767 if l_out > 32767 else (-32768 if l_out < -32768 else l_out)
-                        mut_samples[i + 1] = 32767 if r_out > 32767 else (-32768 if r_out < -32768 else r_out)
+                    lr = _np.frombuffer(ret[:usable], dtype="<i2").reshape(-1, 2).astype(_np.float32)
+                    mid = 0.5 * (lr[:, 0] + lr[:, 1])
+                    side = 0.5 * (lr[:, 0] - lr[:, 1]) * 0.35
+                    out = _np.empty_like(lr)
+                    out[:, 0] = (mid + side) * g
+                    out[:, 1] = (mid - side) * g
+                    mut_bytes = _np.clip(_np.rint(out), -32768, 32767).astype("<i2").tobytes()
                 else:
-                    for i, sample in enumerate(mut_samples):
-                        v = int(sample * g)
-                        mut_samples[i] = 32767 if v > 32767 else (-32768 if v < -32768 else v)
+                    s_np = _np.frombuffer(ret[:usable], dtype="<i2").astype(_np.float32) * g
+                    mut_bytes = _np.clip(_np.rint(s_np), -32768, 32767).astype("<i2").tobytes()
+                ret = mut_bytes + (ret[usable:] if usable < len(ret) else b"")
+            else:
+                mut_samples = _get_samples()
+                if mut_samples is not None:
+                    g = self._duck_gain if apply_duck else 1.0
+                    # If phase guard triggered (ρ_LR < -0.25), attenuate side channel S=(L-R)/2 to 35%
+                    side_scale = 0.35 if need_phase_clamp else 1.0
 
-                ret = mut_samples.tobytes() + (ret[usable:] if usable < len(ret) else b"")
+                    if need_phase_clamp:
+                        for i in range(0, len(mut_samples), 2):
+                            l_in = mut_samples[i]
+                            r_in = mut_samples[i + 1]
+                            mid = 0.5 * (l_in + r_in)
+                            side = 0.5 * (l_in - r_in) * side_scale
+                            l_out = int((mid + side) * g)
+                            r_out = int((mid - side) * g)
+                            mut_samples[i] = 32767 if l_out > 32767 else (-32768 if l_out < -32768 else l_out)
+                            mut_samples[i + 1] = 32767 if r_out > 32767 else (-32768 if r_out < -32768 else r_out)
+                    else:
+                        for i, sample in enumerate(mut_samples):
+                            v = int(sample * g)
+                            mut_samples[i] = 32767 if v > 32767 else (-32768 if v < -32768 else v)
+
+                    ret = mut_samples.tobytes() + (ret[usable:] if usable < len(ret) else b"")
 
         # ── Gen 6.0 Feature 3.3: Live Crowd Soundboard additive PCM overlay ──
         if self._soundboard is not None and getattr(self._soundboard, "pending_frames", 0) > 0:
@@ -323,21 +343,22 @@ class PCMChunkAnalyzer:
         # Skip intro silence on normal tracks; start at 0s for short tracks
         start_offset = 15 if (track_duration <= 0 or track_duration > 35) else 0
         loop = asyncio.get_running_loop()
-        pcm = await loop.run_in_executor(
-            None,
-            lambda: cls._decode_chunk_sync(
+
+        def _decode_and_estimate() -> Optional[float]:
+            pcm = cls._decode_chunk_sync(
                 stream_url,
                 duration_sec=duration_sec,
                 sample_rate=8000,
                 start_offset=start_offset,
                 timeout=timeout,
                 http_headers=http_headers,
-            ),
-        )
-        if not pcm:
-            return None
-        envelope, env_fs = extract_onset_envelope(pcm, sample_rate=8000, hop_ms=10.0)
-        return estimate_bpm_autocorr(envelope, env_fs=env_fs)
+            )
+            if not pcm:
+                return None
+            envelope, env_fs = extract_onset_envelope(pcm, sample_rate=8000, hop_ms=10.0)
+            return estimate_bpm_autocorr(envelope, env_fs=env_fs)
+
+        return await loop.run_in_executor(None, _decode_and_estimate)
 
 
 __all__ = [

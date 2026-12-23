@@ -1001,6 +1001,9 @@ class QueueCog(commands.Cog, name="Queue"):
 
         from models.track import Track
         from core.validator import validate_url
+        import config as _cfg
+        max_import = int(getattr(_cfg, "MAX_QUEUE_SIZE", 500) or 500)
+        data = data[:max_import]
         val_sem = asyncio.Semaphore(10)
         http_sess = getattr(self.bot, "http_session", None)
 

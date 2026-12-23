@@ -1553,7 +1553,14 @@ class MusicCog(commands.Cog, name="Music"):
                         locale=locale,
                     )
                     from utils.views import MusicControlView
+                    old_v = getattr(player, "_np_view", None)
+                    if old_v is not None and hasattr(old_v, "stop"):
+                        try:
+                            old_v.stop()
+                        except Exception:
+                            pass
                     view = MusicControlView(self.bot, interaction.guild_id)
+                    player._np_view = view
                     await player.now_playing_msg.edit(embed=embed, view=view)
                 except Exception:
                     pass
@@ -1600,7 +1607,14 @@ class MusicCog(commands.Cog, name="Music"):
                         locale=locale,
                     )
                     from utils.views import MusicControlView
+                    old_v = getattr(player, "_np_view", None)
+                    if old_v is not None and hasattr(old_v, "stop"):
+                        try:
+                            old_v.stop()
+                        except Exception:
+                            pass
                     view = MusicControlView(self.bot, interaction.guild_id)
+                    player._np_view = view
                     await player.now_playing_msg.edit(embed=embed, view=view)
                 except Exception:
                     pass

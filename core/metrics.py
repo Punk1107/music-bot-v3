@@ -140,7 +140,10 @@ class MetricsCollector:
         try:
             import importlib, os
             psutil = importlib.import_module("psutil")
-            proc = psutil.Process(os.getpid())
+            proc = getattr(self, "_psutil_proc", None)
+            if proc is None:
+                proc = psutil.Process(os.getpid())
+                self._psutil_proc = proc
             snap.cpu_pct    = psutil.cpu_percent(interval=None)
             vm              = psutil.virtual_memory()
             snap.ram_pct    = vm.percent

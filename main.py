@@ -286,7 +286,7 @@ class MusicBot(commands.Bot):
             locale = await get_locale(guild_id, self.db)
             embed = request_channel_board_embed(player, locale=locale)
             view = CleanBoardControlView(self, guild_id)
-            await board_msg.edit(embed=embed, view=view)
+            await asyncio.wait_for(board_msg.edit(embed=embed, view=view), timeout=5.0)
         except Exception as exc:
             logger.debug("update_clean_board error for guild %d: %s", guild_id, exc)
 
@@ -342,10 +342,18 @@ class MusicBot(commands.Bot):
         except ImportError:
             logger.warning("⚠️ 'davey' package is NOT installed — Discord voice connections may fail with code 4017!")
 
-        # Shared aiohttp session
+        # Shared aiohttp session (tuned connector + orjson serializer)
+        from core.fast_json import dumps_str as _fast_dumps
         self.http_session = aiohttp.ClientSession(
-            connector    = aiohttp.TCPConnector(limit=50, ttl_dns_cache=300),
-            timeout      = aiohttp.ClientTimeout(total=30),
+            connector      = aiohttp.TCPConnector(
+                limit=50,
+                limit_per_host=15,
+                ttl_dns_cache=300,
+                keepalive_timeout=30,
+                enable_cleanup_closed=True,
+            ),
+            timeout        = aiohttp.ClientTimeout(total=30),
+            json_serialize = _fast_dumps,
         )
 
         # Database (MySQL 8.0+ Pool & Schema Init)
@@ -1887,6 +1895,15 @@ class MusicBot(commands.Bot):
 
 def main() -> None:
     import sys
+    # Install uvloop on Linux/macOS for 2-4x faster asyncio I/O & scheduling
+    if sys.platform != "win32":
+        try:
+            import importlib
+            _uvloop = importlib.import_module("uvloop")
+            _uvloop.install()
+        except Exception:
+            pass
+
     report = validate_pre_login(print_report=True)
     if report.has_fatal:
         sys.exit(1)

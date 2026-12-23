@@ -241,10 +241,12 @@ class WebServer:
     Async aiohttp web server with Phase 2 Standalone MySQL Pool support.
     """
 
+    MAX_STATS_WS_CLIENTS = 64
+
     def __init__(self, bot: "MusicBot") -> None:
         self.bot     = bot
         self.standalone_db: Optional[DatabaseManager] = None
-        self.app     = web.Application(middlewares=[self._rate_limit_mw, self._cors_mw])
+        self.app     = web.Application(middlewares=[self._rate_limit_mw, self._cors_mw, self._compression_mw])
         self._ip_rl  = _IPRateLimiter(config.API_RATE_LIMIT, window=60.0)
         self._ws_clients: set[web.WebSocketResponse] = set()
         self._runner: Optional[web.AppRunner] = None
@@ -268,6 +270,9 @@ class WebServer:
 
     @web.middleware
     async def _rate_limit_mw(self, request: web.Request, handler) -> web.Response:
+        path = request.path
+        if path in ("/health", "/ready") or path.startswith("/static/"):
+            return await handler(request)
         ip = request.remote or "0.0.0.0"
         if not self._ip_rl.check(ip):
             raise web.HTTPTooManyRequests(
@@ -275,6 +280,45 @@ class WebServer:
                 content_type="application/json",
             )
         return await handler(request)
+
+    @web.middleware
+    async def _compression_mw(self, request: web.Request, handler) -> web.StreamResponse:
+        """Compress eligible text/JSON/HTML/SVG/JS/CSS responses >= 1 KiB with Brotli or Gzip."""
+        resp = await handler(request)
+        if not isinstance(resp, web.Response) or isinstance(resp, web.WebSocketResponse):
+            return resp
+        if "Content-Encoding" in resp.headers:
+            return resp
+        body = resp.body
+        if not isinstance(body, (bytes, bytearray)) or len(body) < 1024:
+            return resp
+        ctype = (resp.content_type or "").lower()
+        if not (
+            ctype.startswith("text/")
+            or ctype in ("application/json", "application/javascript", "image/svg+xml", "application/manifest+json")
+        ):
+            return resp
+        accept = (request.headers.get("Accept-Encoding") or "").lower()
+        compressed: Optional[bytes] = None
+        encoding: Optional[str] = None
+        if "br" in accept:
+            try:
+                import brotli as _brotli  # type: ignore[import-not-found]
+                compressed = _brotli.compress(bytes(body), quality=4)
+                encoding = "br"
+            except Exception:
+                compressed = None
+        if compressed is None and "gzip" in accept:
+            import gzip as _gzip
+            compressed = _gzip.compress(bytes(body), compresslevel=5)
+            encoding = "gzip"
+        if compressed is not None and encoding is not None and len(compressed) < len(body):
+            resp.body = compressed
+            resp.headers["Content-Encoding"] = encoding
+            vary = resp.headers.get("Vary", "")
+            if "Accept-Encoding" not in vary:
+                resp.headers["Vary"] = f"{vary}, Accept-Encoding".strip(", ")
+        return resp
 
     @web.middleware
     async def _cors_mw(self, request: web.Request, handler) -> web.Response:
@@ -483,7 +527,9 @@ class WebServer:
     async def _ws_stats(self, request: web.Request) -> web.WebSocketResponse:
         if not self._check_auth(request):
             raise web.HTTPUnauthorized(text='{"error":"unauthorized"}', content_type="application/json")
-        ws = web.WebSocketResponse(heartbeat=30)
+        if len(self._ws_clients) >= self.MAX_STATS_WS_CLIENTS:
+            raise web.HTTPServiceUnavailable(text="Too many WebSocket connections")
+        ws = web.WebSocketResponse(heartbeat=30, max_msg_size=65536)
         await ws.prepare(request)
         self._ws_clients.add(ws)
         logger.debug("WebSocket client connected (%d total)", len(self._ws_clients))
@@ -551,8 +597,9 @@ class WebServer:
                 if not self._ws_clients:
                     continue
                 try:
+                    from core.fast_json import dumps_str as _fast_dumps
                     stats = await self._build_stats()
-                    payload = json.dumps(stats, separators=(",", ":"))
+                    payload = _fast_dumps(stats)
                     dead: set[web.WebSocketResponse] = set()
 
                     async def _push_one(ws: web.WebSocketResponse) -> None:

@@ -47,6 +47,8 @@ class RecordingSession:
             return
         t = now if now is not None else time.monotonic()
         if ssrc not in self.ssrc_buffers:
+            if len(self.ssrc_buffers) >= 16:
+                return
             self.ssrc_buffers[ssrc] = bytearray()
             self.ssrc_offsets[ssrc] = max(0.0, t - self.started_at)
         buf = self.ssrc_buffers[ssrc]
@@ -270,17 +272,32 @@ def export_mbotpkg(bundle_data: dict, passphrase: Optional[str] = None) -> bytes
     salt = os.urandom(16) if encrypted else b""
 
     if encrypted and passphrase:
-        enc_key, mac_key = _derive_mbotpkg_keys(passphrase, salt)
-        stored_bytes = _xor_keystream_raw(raw_json, enc_key)
-        mac_hex = hmac.new(mac_key, salt + stored_bytes, hashlib.sha256).hexdigest()
-        manifest: Dict[str, Any] = {
-            "format": "mbotpkg",
-            "version": 2,
-            "encrypted": True,
-            "salt_hex": salt.hex(),
-            "hmac_sha256": mac_hex,
-            "created_at": datetime.now(timezone.utc).isoformat(),
-        }
+        try:
+            from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+            enc_key, _ = _derive_mbotpkg_keys(passphrase, salt)
+            nonce = os.urandom(12)
+            stored_bytes = AESGCM(enc_key).encrypt(nonce, raw_json, salt)
+            manifest: Dict[str, Any] = {
+                "format": "mbotpkg",
+                "version": 3,
+                "cipher": "aes-256-gcm",
+                "encrypted": True,
+                "salt_hex": salt.hex(),
+                "nonce_hex": nonce.hex(),
+                "created_at": datetime.now(timezone.utc).isoformat(),
+            }
+        except ImportError:
+            enc_key, mac_key = _derive_mbotpkg_keys(passphrase, salt)
+            stored_bytes = _xor_keystream_raw(raw_json, enc_key)
+            mac_hex = hmac.new(mac_key, salt + stored_bytes, hashlib.sha256).hexdigest()
+            manifest = {
+                "format": "mbotpkg",
+                "version": 2,
+                "encrypted": True,
+                "salt_hex": salt.hex(),
+                "hmac_sha256": mac_hex,
+                "created_at": datetime.now(timezone.utc).isoformat(),
+            }
     else:
         stored_bytes = raw_json
         manifest = {
@@ -330,7 +347,16 @@ def import_mbotpkg(pkg_bytes: bytes, passphrase: Optional[str] = None) -> Tuple[
             salt = bytes.fromhex(str(manifest.get("salt_hex", "")))
         except ValueError as exc:
             return False, None, f"Invalid encryption salt: {exc}"
-        if int(manifest.get("version", 1)) >= 2 and manifest.get("hmac_sha256"):
+        ver = int(manifest.get("version", 1))
+        if ver >= 3 and manifest.get("cipher") == "aes-256-gcm" and manifest.get("nonce_hex"):
+            try:
+                from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+                enc_key, _ = _derive_mbotpkg_keys(passphrase, salt)
+                nonce = bytes.fromhex(str(manifest.get("nonce_hex", "")))
+                raw_json = AESGCM(enc_key).decrypt(nonce, stored, salt)
+            except Exception:
+                return False, None, "AES-GCM authentication failed (wrong passphrase or tampered archive)."
+        elif ver >= 2 and manifest.get("hmac_sha256"):
             enc_key, mac_key = _derive_mbotpkg_keys(passphrase, salt)
             expected_mac = str(manifest.get("hmac_sha256") or "")
             actual_mac = hmac.new(mac_key, salt + stored, hashlib.sha256).hexdigest()

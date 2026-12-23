@@ -117,6 +117,13 @@ async def _fetch_subtitle_text(url: str, session: Optional["aiohttp.ClientSessio
                 if resp.status != 200:
                     logger.warning("Subtitle fetch returned HTTP %d for %s", resp.status, url[:80])
                     return None
+                import inspect as _inspect
+                content = getattr(resp, "content", None)
+                read_fn = getattr(content, "read", None) if content is not None else None
+                if _inspect.iscoroutinefunction(read_fn):
+                    raw_bytes = await read_fn(1_048_576)
+                    if isinstance(raw_bytes, (bytes, bytearray)):
+                        return raw_bytes.decode("utf-8", errors="replace")
                 return await resp.text(encoding="utf-8", errors="replace")
         else:
             async with aiohttp.ClientSession(timeout=timeout) as tmp_session:

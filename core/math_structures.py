@@ -45,10 +45,18 @@ def _rotl64(x: int, r: int) -> int:
     return ((x << r) & _MASK64) | (x >> (64 - r))
 
 
+try:
+    import xxhash as _xxhash  # type: ignore[import-not-found]
+except ImportError:
+    _xxhash = None  # type: ignore[assignment]
+
+
 def xxhash64(data: bytes | str, seed: int = 0) -> int:
-    """Feature 9.36: Pure-Python 64-bit xxHash64 avalanche mixer."""
+    """Feature 9.36: 64-bit xxHash64 (C-accelerated via `xxhash` with pure-Python fallback)."""
     if isinstance(data, str):
         data = data.encode("utf-8")
+    if _xxhash is not None:
+        return int(_xxhash.xxh64_intdigest(data, seed=seed & _MASK64))
     n = len(data)
     h = (seed + _XXH_P5 + n) & _MASK64
     idx = 0

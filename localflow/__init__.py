@@ -101,10 +101,12 @@ class LocalFlowHub:
         return None
 
     def remove_guild(self, guild_id: int) -> None:
-        """Drop per-guild workflows, flow index entries, and KV memory when leaving a server."""
+        """Drop per-guild workflows, flow index entries, engine counters, and KV memory when leaving a server."""
         removed = self._workflows.pop(guild_id, None) or {}
         for fid in removed:
             self._flow_index.pop(fid, None)
+            self.engine._consecutive_failures.pop(fid, None)
+        self.engine._guild_active.pop(guild_id, None)
         self.kv.remove_guild(guild_id)
 
 

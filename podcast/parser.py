@@ -60,15 +60,19 @@ def _parse_itunes_duration(duration_str: str) -> int:
 
 
 def parse_podcast_xml(xml_content: Union[str, bytes]) -> Optional[PodcastShow]:
-    """Parse podcast RSS XML text or raw bytes using stdlib xml.etree.ElementTree."""
+    """Parse podcast RSS XML using C-backed lxml (XXE-safe & recover=True) with stdlib ET fallback."""
     try:
-        if isinstance(xml_content, str):
-            raw_bytes = xml_content.encode("utf-8")
+        raw_bytes = xml_content.encode("utf-8") if isinstance(xml_content, str) else xml_content
+        try:
+            from lxml import etree as _lxml_et  # type: ignore[import-not-found]
+            parser = _lxml_et.XMLParser(resolve_entities=False, no_network=True, recover=True)
+            root = _lxml_et.fromstring(raw_bytes, parser=parser)
+        except ImportError:
             root = ET.fromstring(raw_bytes)
-        else:
-            root = ET.fromstring(xml_content)
     except Exception as exc:
         logger.warning("Failed to parse podcast XML: %s", exc)
+        return None
+    if root is None:
         return None
 
     channel = root.find("channel")

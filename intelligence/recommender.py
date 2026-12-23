@@ -256,34 +256,71 @@ class ALSCollaborativeFilter:
                 item_users[it][u] = w
 
         lam = self.reg
-        for _ in range(iterations):
-            # Update user factors P holding Q fixed
-            for u in users:
-                a_mat = [[lam if r == c else 0.0 for c in range(k)] for r in range(k)]
-                b_vec = [0.0] * k
-                for it, r_ui in self._interactions[u].items():
-                    q_i = self._item_vecs[it]
-                    c_ui = 1.0 + self.alpha_conf * r_ui
-                    p_ui = 1.0 if r_ui > 0.0 else 0.0
-                    for r in range(k):
-                        b_vec[r] += c_ui * p_ui * q_i[r]
-                        for c in range(k):
-                            a_mat[r][c] += c_ui * q_i[r] * q_i[c]
-                self._user_vecs[u] = _solve_linear_system(a_mat, b_vec)
+        try:
+            import numpy as _np  # type: ignore[import-not-found]
+        except ImportError:
+            _np = None  # type: ignore[assignment]
 
-            # Update item factors Q holding P fixed
-            for it in items:
-                a_mat = [[lam if r == c else 0.0 for c in range(k)] for r in range(k)]
-                b_vec = [0.0] * k
-                for u, r_ui in item_users.get(it, {}).items():
-                    p_u = self._user_vecs[u]
-                    c_ui = 1.0 + self.alpha_conf * r_ui
-                    p_ui = 1.0 if r_ui > 0.0 else 0.0
-                    for r in range(k):
-                        b_vec[r] += c_ui * p_ui * p_u[r]
-                        for c in range(k):
-                            a_mat[r][c] += c_ui * p_u[r] * p_u[c]
-                self._item_vecs[it] = _solve_linear_system(a_mat, b_vec)
+        if _np is not None:
+            reg_eye = lam * _np.eye(k, dtype=_np.float64)
+            u_vecs = {u: _np.asarray(self._user_vecs[u], dtype=_np.float64) for u in users}
+            i_vecs = {it: _np.asarray(self._item_vecs[it], dtype=_np.float64) for it in items}
+            for _ in range(iterations):
+                for u in users:
+                    row = self._interactions[u]
+                    if not row:
+                        continue
+                    q_mat = _np.array([i_vecs[it] for it in row], dtype=_np.float64)
+                    r_arr = _np.fromiter(row.values(), dtype=_np.float64, count=len(row))
+                    c_arr = 1.0 + self.alpha_conf * r_arr
+                    p_arr = (r_arr > 0.0).astype(_np.float64)
+                    a_np = reg_eye + q_mat.T @ (c_arr[:, None] * q_mat)
+                    b_np = q_mat.T @ (c_arr * p_arr)
+                    u_vecs[u] = _np.linalg.solve(a_np, b_np)
+                for it in items:
+                    col = item_users.get(it)
+                    if not col:
+                        continue
+                    p_mat = _np.array([u_vecs[u] for u in col], dtype=_np.float64)
+                    r_arr = _np.fromiter(col.values(), dtype=_np.float64, count=len(col))
+                    c_arr = 1.0 + self.alpha_conf * r_arr
+                    p_arr = (r_arr > 0.0).astype(_np.float64)
+                    a_np = reg_eye + p_mat.T @ (c_arr[:, None] * p_mat)
+                    b_np = p_mat.T @ (c_arr * p_arr)
+                    i_vecs[it] = _np.linalg.solve(a_np, b_np)
+            for u, v in u_vecs.items():
+                self._user_vecs[u] = v.tolist()
+            for it, v in i_vecs.items():
+                self._item_vecs[it] = v.tolist()
+        else:
+            for _ in range(iterations):
+                # Update user factors P holding Q fixed
+                for u in users:
+                    a_mat = [[lam if r == c else 0.0 for c in range(k)] for r in range(k)]
+                    b_vec = [0.0] * k
+                    for it, r_ui in self._interactions[u].items():
+                        q_i = self._item_vecs[it]
+                        c_ui = 1.0 + self.alpha_conf * r_ui
+                        p_ui = 1.0 if r_ui > 0.0 else 0.0
+                        for r in range(k):
+                            b_vec[r] += c_ui * p_ui * q_i[r]
+                            for c in range(k):
+                                a_mat[r][c] += c_ui * q_i[r] * q_i[c]
+                    self._user_vecs[u] = _solve_linear_system(a_mat, b_vec)
+
+                # Update item factors Q holding P fixed
+                for it in items:
+                    a_mat = [[lam if r == c else 0.0 for c in range(k)] for r in range(k)]
+                    b_vec = [0.0] * k
+                    for u, r_ui in item_users.get(it, {}).items():
+                        p_u = self._user_vecs[u]
+                        c_ui = 1.0 + self.alpha_conf * r_ui
+                        p_ui = 1.0 if r_ui > 0.0 else 0.0
+                        for r in range(k):
+                            b_vec[r] += c_ui * p_ui * p_u[r]
+                            for c in range(k):
+                                a_mat[r][c] += c_ui * p_u[r] * p_u[c]
+                    self._item_vecs[it] = _solve_linear_system(a_mat, b_vec)
 
         self._dirty = False
         # Compute reconstruction RMSE

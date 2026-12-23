@@ -279,6 +279,7 @@ def prune_caches() -> tuple[int, int]:
     Returns (thumb_pruned, meta_pruned).
     Called from the existing _cache_prune background task.
     """
+    global _THUMB_TOTAL_BYTES
     now = time.monotonic()
     thumb_pruned = 0
     meta_pruned  = 0
@@ -286,13 +287,15 @@ def prune_caches() -> tuple[int, int]:
     expired_thumb = [k for k, (_, ts) in _THUMB_CACHE.items()
                      if now - ts >= THUMBNAIL_CACHE_TTL]
     for k in expired_thumb:
-        del _THUMB_CACHE[k]
-        thumb_pruned += 1
+        entry = _THUMB_CACHE.pop(k, None)
+        if entry is not None:
+            _THUMB_TOTAL_BYTES = max(0, _THUMB_TOTAL_BYTES - len(entry[0]))
+            thumb_pruned += 1
 
     expired_meta = [k for k, (_, ts) in _META_CACHE.items()
                     if now - ts >= METADATA_CACHE_TTL]
     for k in expired_meta:
-        del _META_CACHE[k]
+        _META_CACHE.pop(k, None)
         meta_pruned += 1
 
     return thumb_pruned, meta_pruned
@@ -300,8 +303,10 @@ def prune_caches() -> tuple[int, int]:
 
 def clear_all() -> int:
     """Clear all in-memory media caches (thumbnails & metadata) and return total entries freed."""
+    global _THUMB_TOTAL_BYTES
     freed = len(_THUMB_CACHE) + len(_META_CACHE)
     _THUMB_CACHE.clear()
     _META_CACHE.clear()
+    _THUMB_TOTAL_BYTES = 0
     return freed
 

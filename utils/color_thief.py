@@ -181,7 +181,21 @@ def _average_color(pixels: list[tuple[int, int, int]]) -> tuple[int, int, int]:
 
 
 def _extract_dominant_color(raw_bytes: bytes, content_type: str) -> tuple[int, int, int]:
-    """Synchronous (blocking) extraction — call via run_in_executor."""
+    """Synchronous (blocking) extraction — call via run_in_executor. Uses Pillow if installed."""
+    try:
+        from PIL import Image  # type: ignore[import-not-found]
+        with Image.open(io.BytesIO(raw_bytes)) as img:
+            rgb = img.convert("RGB").resize((16, 16), Image.Resampling.BILINEAR)
+            rgb_bytes = rgb.tobytes()
+            pixels = [
+                (rgb_bytes[i], rgb_bytes[i + 1], rgb_bytes[i + 2])
+                for i in range(0, len(rgb_bytes) - 2, 3)
+                if rgb_bytes[i] > 20 or rgb_bytes[i + 1] > 20 or rgb_bytes[i + 2] > 20
+            ]
+            if pixels:
+                return _average_color(pixels)
+    except Exception:
+        pass
     ct = content_type.lower()
     if "jpeg" in ct or "jpg" in ct:
         return _sample_jpeg(raw_bytes)
@@ -316,6 +330,12 @@ async def get_dominant_color(
 
     except Exception as exc:
         logger.debug("Color extraction failed for '%s': %s", url[:60] if url else "", exc)
+        async with cache_lock:
+            _COLOR_CACHE[url] = (None, time.monotonic())
+            _COLOR_CACHE.move_to_end(url)
+            while len(_COLOR_CACHE) > _CACHE_MAX:
+                _COLOR_CACHE.popitem(last=False)
+                _cache_evictions += 1
         return fallback
     finally:
         if inflight_fut is not None and not inflight_fut.done():

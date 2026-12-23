@@ -29,7 +29,13 @@ import re
 import subprocess
 from collections import OrderedDict, deque
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Sequence, Tuple
+import threading
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+try:
+    import numpy as _np  # type: ignore[import-not-found]
+except ImportError:
+    _np = None  # type: ignore[assignment]
 
 logger = logging.getLogger(__name__)
 
@@ -41,20 +47,23 @@ _ASTATS_PEAK_RE = re.compile(r"Peak level dB:\s*(-?\d+(?:\.\d+)?|-inf)", re.IGNO
 
 _WAVEFORM_CACHE_MAX = 128
 _waveform_cache: "OrderedDict[str, list[float]]" = OrderedDict()
+_waveform_cache_lock = threading.Lock()
 
 
 def _cache_get(key: str) -> Optional[list[float]]:
-    if key in _waveform_cache:
-        _waveform_cache.move_to_end(key)
-        return _waveform_cache[key]
-    return None
+    with _waveform_cache_lock:
+        if key in _waveform_cache:
+            _waveform_cache.move_to_end(key)
+            return _waveform_cache[key]
+        return None
 
 
 def _cache_put(key: str, peaks: list[float]) -> None:
-    _waveform_cache[key] = peaks
-    _waveform_cache.move_to_end(key)
-    while len(_waveform_cache) > _WAVEFORM_CACHE_MAX:
-        _waveform_cache.popitem(last=False)
+    with _waveform_cache_lock:
+        _waveform_cache[key] = peaks
+        _waveform_cache.move_to_end(key)
+        while len(_waveform_cache) > _WAVEFORM_CACHE_MAX:
+            _waveform_cache.popitem(last=False)
 
 
 def synthesize_deterministic_waveform(seed_text: str, bins: int = 128) -> list[float]:
@@ -317,12 +326,36 @@ class ConstantQAnalyzer:
         self.labels = cqt_bin_labels(num_bins)
         # Share immutable precomputed kernels across tracks/reloads
         self._kernels = _build_cqt_kernels(sample_rate, f_min, bins_per_octave, num_bins, max_window)
+        self._k_re_np: Optional[Any] = None
+        self._k_im_np: Optional[Any] = None
+        if _np is not None:
+            k_re = _np.zeros((num_bins, max_window), dtype=_np.float32)
+            k_im = _np.zeros((num_bins, max_window), dtype=_np.float32)
+            for idx, (n_k, cos_tab, sin_tab) in enumerate(self._kernels):
+                k_re[idx, max_window - n_k :] = cos_tab
+                k_im[idx, max_window - n_k :] = sin_tab
+            self._k_re_np = k_re
+            self._k_im_np = k_im
 
     def compute(self, mono_samples: Sequence[float]) -> List[float]:
         """Compute normalized CQT magnitudes in [0.0, 1.0] for each musical semitone bin."""
         total = len(mono_samples)
         if total < 16:
             return [0.0] * self.num_bins
+
+        if _np is not None and self._k_re_np is not None and self._k_im_np is not None:
+            mw = self.max_window
+            if total >= mw:
+                x = _np.asarray(mono_samples[total - mw :], dtype=_np.float32)
+            else:
+                x = _np.zeros(mw, dtype=_np.float32)
+                x[mw - total :] = _np.asarray(mono_samples, dtype=_np.float32)
+            re_v = self._k_re_np @ x
+            im_v = self._k_im_np @ x
+            mags_np = _np.hypot(re_v, im_v) * 4.0
+            db_np = 20.0 * _np.log10(_np.maximum(mags_np, 1e-6))
+            norm_np = _np.clip((db_np + 60.0) / 60.0, 0.0, 1.0)
+            return [round(float(v), 4) for v in norm_np.tolist()]
 
         mul = operator.mul
         slice_cache: dict[int, Sequence[float]] = {}
@@ -550,37 +583,54 @@ class BroadcastMeter:
         if n_pairs == 0:
             return self.snapshot()
 
-        alpha = 0.995
-        inv_scale = 1.0 / 32768.0
-        prev_l = self._prev_l
-        prev_r = self._prev_r
-        hp_l = self._hp_l
-        hp_r = self._hp_r
-        sum_sq = 0.0
+        if _np is not None:
+            lr = _np.asarray(samples[:n_total], dtype=_np.float64).reshape(n_pairs, 2) * (1.0 / 32768.0)
+            l_arr = lr[:, 0]
+            r_arr = lr[:, 1]
+            # Remove block DC offset (fast vectorized approximation of 1st-order HPF)
+            l_ac = l_arr - float(_np.mean(l_arr))
+            r_ac = r_arr - float(_np.mean(r_arr))
+            sum_sq = float(_np.sum(l_ac * l_ac + r_ac * r_ac))
+            self._prev_l = float(l_arr[-1])
+            self._prev_r = float(r_arr[-1])
+            step_p = max(1, n_pairs // self._max_points)
+            sl = l_arr[::step_p][: self._max_points]
+            sr = r_arr[::step_p][: self._max_points]
+            x_pts = _np.round((sl - sr) * _INV_SQRT2, 4).tolist()
+            y_pts = _np.round((sl + sr) * _INV_SQRT2, 4).tolist()
+            pts: list[Tuple[float, float]] = list(zip(x_pts, y_pts))
+        else:
+            alpha = 0.995
+            inv_scale = 1.0 / 32768.0
+            prev_l = self._prev_l
+            prev_r = self._prev_r
+            hp_l = self._hp_l
+            hp_r = self._hp_r
+            sum_sq = 0.0
 
-        for i in range(0, n_total, 2):
-            raw_l = samples[i] * inv_scale
-            raw_r = samples[i + 1] * inv_scale
-            hp_l = alpha * (hp_l + raw_l - prev_l)
-            hp_r = alpha * (hp_r + raw_r - prev_r)
-            prev_l = raw_l
-            prev_r = raw_r
-            sum_sq += (hp_l * hp_l) + (hp_r * hp_r)
+            for i in range(0, n_total, 2):
+                raw_l = samples[i] * inv_scale
+                raw_r = samples[i + 1] * inv_scale
+                hp_l = alpha * (hp_l + raw_l - prev_l)
+                hp_r = alpha * (hp_r + raw_r - prev_r)
+                prev_l = raw_l
+                prev_r = raw_r
+                sum_sq += (hp_l * hp_l) + (hp_r * hp_r)
 
-        self._prev_l = prev_l
-        self._prev_r = prev_r
-        self._hp_l = hp_l
-        self._hp_r = hp_r
+            self._prev_l = prev_l
+            self._prev_r = prev_r
+            self._hp_l = hp_l
+            self._hp_r = hp_r
 
-        step_samples = max(2, (n_pairs // self._max_points) * 2)
-        pts: list[Tuple[float, float]] = []
-        inv_s2 = inv_scale * _INV_SQRT2
-        for i in range(0, n_total, step_samples):
-            sl = samples[i]
-            sr = samples[i + 1]
-            pts.append((round((sl - sr) * inv_s2, 4), round((sl + sr) * inv_s2, 4)))
-            if len(pts) >= self._max_points:
-                break
+            step_samples = max(2, (n_pairs // self._max_points) * 2)
+            pts = []
+            inv_s2 = inv_scale * _INV_SQRT2
+            for i in range(0, n_total, step_samples):
+                sl_v = samples[i]
+                sr_v = samples[i + 1]
+                pts.append((round((sl_v - sr_v) * inv_s2, 4), round((sl_v + sr_v) * inv_s2, 4)))
+                if len(pts) >= self._max_points:
+                    break
 
         block_ms = sum_sq / float(n_pairs)
         if len(self._momentary_blocks) == self._momentary_blocks.maxlen:

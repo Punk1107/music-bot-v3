@@ -80,9 +80,17 @@ class SpotifyExtractor:
                 )
                 if hasattr(post_req, "__aenter__"):
                     async with post_req as resp:
+                        st = getattr(resp, "status", 200)
+                        if isinstance(st, int) and st >= 400:
+                            logger.warning("Spotify token HTTP %s", st)
+                            return None
                         data = await resp.json()
                 else:
                     resp = await post_req
+                    st = getattr(resp, "status", 200)
+                    if isinstance(st, int) and st >= 400:
+                        logger.warning("Spotify token HTTP %s", st)
+                        return None
                     data = await resp.json()
                 self._token = data.get("access_token")
                 expires_in = data.get("expires_in", 3600)

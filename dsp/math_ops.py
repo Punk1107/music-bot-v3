@@ -15,6 +15,11 @@ import math
 from dataclasses import dataclass
 from typing import Iterable, Sequence
 
+try:
+    import numpy as _np  # type: ignore[import-not-found]
+except ImportError:
+    _np = None  # type: ignore[assignment]
+
 # ── 1.1 Dynamic Beatmatching: Onset Autocorrelation BPM & Smoothstep Ramp ────
 
 def extract_onset_envelope(
@@ -31,12 +36,24 @@ def extract_onset_envelope(
         return [], 0.0
 
     hop_samples = max(1, int(round(sample_rate * (hop_ms / 1000.0))))
-    samples = array.array("h")
     usable_len = (len(pcm_mono_s16) // 2) * 2
-    samples.frombytes(pcm_mono_s16[:usable_len])
-    if len(samples) < hop_samples * 2:
+    n_samples = usable_len // 2
+    if n_samples < hop_samples * 2:
         return [], 0.0
 
+    env_fs = sample_rate / float(hop_samples)
+    if _np is not None:
+        arr = _np.frombuffer(pcm_mono_s16[:usable_len], dtype="<i2").astype(_np.float32) * (1.0 / 32768.0)
+        n_frames = n_samples // hop_samples
+        frames = arr[: n_frames * hop_samples].reshape(n_frames, hop_samples)
+        energies_np = _np.mean(frames * frames, axis=1)
+        env_np = _np.zeros(n_frames, dtype=_np.float64)
+        if n_frames > 1:
+            env_np[1:] = _np.maximum(0.0, energies_np[1:] - energies_np[:-1])
+        return env_np.tolist(), env_fs
+
+    samples = array.array("h")
+    samples.frombytes(pcm_mono_s16[:usable_len])
     energies: list[float] = []
     scale = 1.0 / 32768.0
     n_frames = len(samples) // hop_samples
@@ -55,7 +72,6 @@ def extract_onset_envelope(
         diff = energies[i] - energies[i - 1]
         envelope[i] = diff if diff > 0.0 else 0.0
 
-    env_fs = sample_rate / float(hop_samples)
     return envelope, env_fs
 
 
@@ -530,11 +546,13 @@ def _fft_tables(n: int) -> tuple[tuple[int, ...], tuple[tuple[int, tuple[complex
 
 
 def fft_radix2(x: Sequence[complex | float]) -> list[complex]:
-    """Iterative Cooley-Tukey radix-2 FFT (zero-padded to next power of 2) with cached twiddles."""
+    """Iterative Cooley-Tukey radix-2 FFT (zero-padded to next power of 2; NumPy-accelerated if available)."""
     n_orig = len(x)
     if n_orig == 0:
         return []
     n = _next_pow2(n_orig)
+    if _np is not None:
+        return _np.fft.fft(_np.asarray(x, dtype=_np.complex128), n=n).tolist()
     bitrev, stages = _fft_tables(n)
 
     # Apply bit-reversal permutation directly during copy/zero-pad
@@ -696,6 +714,16 @@ def stereo_phase_correlation_pcm(pcm_stereo_s16: bytes) -> float:
     usable = (len(pcm_stereo_s16) // 4) * 4
     if usable < 4:
         return 1.0
+    if _np is not None:
+        lr = _np.frombuffer(pcm_stereo_s16[:usable], dtype="<i2").reshape(-1, 2).astype(_np.float64)
+        l_ch = lr[:, 0]
+        r_ch = lr[:, 1]
+        norm_l = float(_np.dot(l_ch, l_ch))
+        norm_r = float(_np.dot(r_ch, r_ch))
+        denom = math.sqrt(norm_l * norm_r)
+        if denom <= 1e-9:
+            return 1.0
+        return max(-1.0, min(1.0, float(_np.dot(l_ch, r_ch)) / denom))
     samples = array.array("h")
     samples.frombytes(pcm_stereo_s16[:usable])
     dot = 0.0
@@ -737,6 +765,9 @@ def pcm_rms_linear(pcm_s16: bytes) -> float:
     usable = (len(pcm_s16) // 2) * 2
     if usable < 2:
         return 0.0
+    if _np is not None:
+        arr = _np.frombuffer(pcm_s16[:usable], dtype="<i2").astype(_np.float64) * (1.0 / 32768.0)
+        return float(math.sqrt(float(_np.mean(arr * arr))))
     samples = array.array("h")
     samples.frombytes(pcm_s16[:usable])
     if not samples:

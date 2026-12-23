@@ -81,13 +81,19 @@ class RadioWatchdog:
         return self._sessions.get(guild_id)
 
     async def _monitor_loop(self) -> None:
+        sem = asyncio.Semaphore(5)
+
+        async def _guarded_check(gid: int, sess: RadioSession) -> None:
+            async with sem:
+                await self._check_guild_stream(gid, sess)
+
         while self._running:
             try:
                 await asyncio.sleep(15)
                 items = list(self._sessions.items())
                 if items:
                     await asyncio.gather(
-                        *(self._check_guild_stream(gid, sess) for gid, sess in items),
+                        *(_guarded_check(gid, sess) for gid, sess in items),
                         return_exceptions=True,
                     )
             except asyncio.CancelledError:

@@ -105,6 +105,7 @@ class FFmpegWarmPool:
 
     async def close(self) -> None:
         """Clean up all warm sources off the event loop (called on bot shutdown)."""
+        self._closed = True
         drained: list[Any] = []
         while not self._ready.empty():
             try:
@@ -179,29 +180,24 @@ class FFmpegWarmPool:
 
     async def _fill_pool(self) -> None:
         """Create warm sources pointing at `anullsrc` (generates silence)."""
+        if getattr(self, "_closed", False):
+            return
         needed = self._pool_size - self._ready.qsize()
         for _ in range(needed):
+            if getattr(self, "_closed", False):
+                return
             try:
                 src = await asyncio.get_running_loop().run_in_executor(
                     None, self._create_null_source
                 )
                 if src:
+                    if getattr(self, "_closed", False):
+                        await asyncio.to_thread(self._terminate_source, src)
+                        return
                     try:
                         self._ready.put_nowait(src)
                     except asyncio.QueueFull:
-                        try:
-                            src.cleanup()
-                        except Exception:
-                            pass
-                        proc = getattr(src, "_process", None)
-                        if proc and proc.poll() is None:
-                            try:
-                                proc.kill()
-                                if getattr(proc, "stdout", None):
-                                    proc.stdout.close()
-                                proc.wait(timeout=1.0)
-                            except Exception:
-                                pass
+                        await asyncio.to_thread(self._terminate_source, src)
             except Exception as exc:
                 logger.debug("FFmpegWarmPool: warm source creation failed: %s", exc)
 

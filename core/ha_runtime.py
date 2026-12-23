@@ -110,6 +110,12 @@ class SharedMemoryAudioCache:
         for k in list(self._entries.keys()):
             self.evict(k)
 
+    def __del__(self) -> None:
+        try:
+            self.close()
+        except Exception:
+            pass
+
 
 # ── 7.2 Adaptive Voice Bitrate Steering (AIMD Congestion Law) ────────────────
 
