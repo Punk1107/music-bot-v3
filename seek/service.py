@@ -153,7 +153,7 @@ class SeekService:
         if vc.is_playing() or vc.is_paused():
             vc.stop()
             stopped_existing = True
-            for _ in range(15):
+            for _ in range(50):
                 if not (vc.is_playing() or vc.is_paused()):
                     break
                 await asyncio.sleep(0.02)
@@ -175,6 +175,8 @@ class SeekService:
             logger.error("guild %d: FFmpeg start failed on seek: %s", guild_id, exc)
             if not stopped_existing:
                 player._play_seq = old_seq
+            else:
+                player.now_playing = None
             return False
 
         # Update player elapsed timing

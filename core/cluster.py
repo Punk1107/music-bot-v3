@@ -46,15 +46,17 @@ class ClusterLeaseManager:
         db = getattr(self.bot, "db", None)
         if db is not None and getattr(db, "is_mysql_active", False):
             async def _op(conn, cur) -> bool:
-                await cur.execute(
-                    """
-                    CREATE TABLE IF NOT EXISTS worker_leases (
-                        task_key VARCHAR(128) PRIMARY KEY,
-                        worker_id VARCHAR(128) NOT NULL,
-                        lease_until DOUBLE NOT NULL
-                    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
-                    """
-                )
+                if not getattr(self, "_table_ensured", False):
+                    await cur.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS worker_leases (
+                            task_key VARCHAR(128) PRIMARY KEY,
+                            worker_id VARCHAR(128) NOT NULL,
+                            lease_until DOUBLE NOT NULL
+                        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+                        """
+                    )
+                    self._table_ensured = True
                 await cur.execute(
                     """
                     INSERT IGNORE INTO worker_leases (task_key, worker_id, lease_until)

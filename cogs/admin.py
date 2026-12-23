@@ -778,13 +778,13 @@ class AdminCog(commands.Cog, name="Admin"):
         if action == "create":
             cfg = await self.bot.db.get_server_config(interaction.guild_id)
             payload = {"guild_id": interaction.guild_id, "server_config": cfg.to_dict() if cfg else {}}
-            snap = hub.backups.create_snapshot(payload, label=f"g{interaction.guild_id}")
+            snap = await asyncio.to_thread(hub.backups.create_snapshot, payload, f"g{interaction.guild_id}")
             await interaction.followup.send(
                 embed=success_embed("💾 Snapshot Created", f"File: `{snap['name']}`\nSHA-256: `{snap['sha256'][:24]}…`"),
                 ephemeral=True,
             )
         elif action == "list":
-            snaps = hub.backups.list_snapshots()[:10]
+            snaps = (await asyncio.to_thread(hub.backups.list_snapshots))[:10]
             lines = [f"• `{s['name']}` (`{s['sha256'][:12]}…`, {s['bytes']} B)" for s in snaps]
             await interaction.followup.send(
                 embed=info_embed("📦 Database Snapshots", "\n".join(lines) or "No snapshots found."),
@@ -794,7 +794,7 @@ class AdminCog(commands.Cog, name="Admin"):
             if not snapshot:
                 await interaction.followup.send(embed=error_embed("Missing Snapshot", "Provide `snapshot` filename."), ephemeral=True)
                 return
-            ok, payload, msg = hub.backups.verify_and_load_snapshot(snapshot)
+            ok, payload, msg = await asyncio.to_thread(hub.backups.verify_and_load_snapshot, snapshot)
             if not ok or not payload:
                 await interaction.followup.send(embed=error_embed("Rollback Failed", msg), ephemeral=True)
                 return
@@ -814,7 +814,7 @@ class AdminCog(commands.Cog, name="Admin"):
                 ephemeral=True,
             )
         else:
-            pruned = hub.backups.apply_gfs_retention()
+            pruned = await asyncio.to_thread(hub.backups.apply_gfs_retention)
             await interaction.followup.send(
                 embed=info_embed("🧹 GFS Retention Applied", f"Pruned `{pruned}` expired snapshot(s) (30-day GFS policy)."),
                 ephemeral=True,

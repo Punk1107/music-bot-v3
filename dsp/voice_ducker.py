@@ -40,15 +40,13 @@ class VoiceDucker:
         self._speaking_gen: dict[tuple[int, int], int] = {}
         # (guild_id, user_id) -> (is_dj, monotonic_expires_at) 30s auth cache
         self._dj_auth_cache: dict[tuple[int, int], tuple[bool, float]] = {}
+        # Track background speaking auth tasks so Python 3.12+ GC never cancels them mid-flight
+        self._bg_tasks: set[asyncio.Task] = set()
 
     def is_speaking(self, guild_id: int) -> bool:
-        """Return True if an authorized DJ is currently speaking or talkover is active."""
-        now = time.monotonic()
-        until = self._manual_talkover_until.get(guild_id, 0.0)
-        if until > now:
+        """Strictly read-only check (safe to call from 20ms audio thread without cross-thread mutation)."""
+        if self._manual_talkover_until.get(guild_id, 0.0) > time.monotonic():
             return True
-        if until > 0.0:
-            self._manual_talkover_until.pop(guild_id, None)
         return bool(self._speaking_djs.get(guild_id))
 
     def set_manual_talkover(self, guild_id: int, active: bool, duration_seconds: float = 15.0) -> None:
@@ -187,9 +185,11 @@ class VoiceDucker:
                                 if not speaking_flag:
                                     ducker.set_user_speaking(guild_id, uid, False)
                                 else:
-                                    asyncio.create_task(
+                                    t = asyncio.create_task(
                                         ducker._handle_speaking_packet(guild_id, member, True, gen)
                                     )
+                                    ducker._bg_tasks.add(t)
+                                    t.add_done_callback(ducker._bg_tasks.discard)
             except Exception:
                 pass
             res = orig_received(msg)

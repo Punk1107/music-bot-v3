@@ -4518,7 +4518,7 @@ class TestPhase5ServerAutomationAndGovernance:
         pkg = export_mbotpkg({"k": "secret_val"}, passphrase="strong-password")
         with zipfile.ZipFile(io.BytesIO(pkg), "r") as zf:
             mf = json.loads(zf.read("manifest.json").decode("utf-8"))
-        assert mf["version"] == 2 and "hmac_sha256" in mf and "payload_sha256" not in mf
+        assert mf["version"] >= 2 and ("hmac_sha256" in mf or mf.get("cipher") == "aes-256-gcm") and "payload_sha256" not in mf
         ok_good, data_good, _ = import_mbotpkg(pkg, passphrase="strong-password")
         assert ok_good is True and data_good == {"k": "secret_val"}
         ok_bad, _, _ = import_mbotpkg(pkg, passphrase="wrong-password")
@@ -4803,6 +4803,115 @@ class TestPhase5ServerAutomationAndGovernance:
         lf.kv.set(999, "foo", "bar")
         lf.remove_guild(999)
         assert lf.kv.get(999, "foo") is None
+
+    @pytest.mark.asyncio
+    async def test_round2_native_accelerators_and_hardening(self, tmp_path):
+        """Regression tests for Round 2 native-accelerated performance & stability upgrades."""
+        import io
+        import math
+        import struct
+        from core import media_cache
+        from core.fast_json import dumps_bytes, dumps_str, loads
+        from core.math_structures import xxhash64
+        from dashboard.audio_visuals import BroadcastMeter, ConstantQAnalyzer
+        from dashboard.templates import render_dashboard_html
+        from dsp.math_ops import extract_onset_envelope, fft_radix2, pcm_rms_linear, stereo_phase_correlation_pcm
+        from governance.policies import WDRRScheduler
+        from governance.voice_ops import MultiZoneFanoutHub
+        from intelligence.recommender import ALSCollaborativeFilter
+        from party.audio_fx import SoundboardOverlayQueue, yin_detect_pitch
+        from podcast.parser import parse_podcast_xml
+        from storage.archival import export_mbotpkg, import_mbotpkg
+        from utils.color_thief import _extract_dominant_color
+
+        # 1. fast_json round-trip & Track serialization
+        raw_obj = {"a": 1, "b": "เพลงไทย", "c": [1, 2, 3]}
+        assert loads(dumps_bytes(raw_obj)) == raw_obj
+        assert loads(dumps_str(raw_obj)) == raw_obj
+        tr = Track(title="FastJSON", url="https://youtu.be/fj", duration=120)
+        assert Track.from_json(tr.to_json()).title == "FastJSON"
+
+        # 2. C-accelerated xxhash64 deterministic 64-bit output
+        h1 = xxhash64("music-bot-v3", seed=42)
+        assert isinstance(h1, int) and h1 == xxhash64(b"music-bot-v3", seed=42)
+
+        # 3. media_cache._THUMB_TOTAL_BYTES resets cleanly in clear_all() & prune_caches()
+        media_cache._THUMB_CACHE["https://example.com/t.jpg"] = (b"x" * 1024, 0.0)
+        media_cache._THUMB_TOTAL_BYTES = 1024
+        pruned_t, _ = media_cache.prune_caches()
+        assert pruned_t >= 1 and media_cache._THUMB_TOTAL_BYTES == 0
+        media_cache._THUMB_CACHE["https://example.com/t2.jpg"] = (b"y" * 512, time.monotonic())
+        media_cache._THUMB_TOTAL_BYTES = 512
+        media_cache.clear_all()
+        assert media_cache._THUMB_TOTAL_BYTES == 0
+
+        # 4. NumPy-accelerated DSP / CQT / BroadcastMeter / Soundboard / YIN / ALS
+        pcm_stereo = struct.pack("<" + "h" * 1920, *([10000, 10000] * 960))
+        assert stereo_phase_correlation_pcm(pcm_stereo) > 0.99
+        assert 0.25 < pcm_rms_linear(pcm_stereo) < 0.35
+        env, env_fs = extract_onset_envelope(pcm_stereo, sample_rate=8000)
+        assert env_fs == 100.0 and len(env) > 0
+        assert len(fft_radix2([1.0, 0.0, -1.0, 0.0])) == 4
+
+        cqt = ConstantQAnalyzer(sample_rate=48000, num_bins=36, max_window=256)
+        assert len(cqt.compute([0.1] * 256)) == 36
+        bm = BroadcastMeter(max_lissajous_points=24, frame_ms=100)
+        snap = bm.ingest_pcm(pcm_stereo)
+        assert "momentary" in snap and len(snap["lissajous"]) > 0
+
+        sb = SoundboardOverlayQueue()
+        assert sb.enqueue_sfx("ding") > 0
+        mixed = sb.mix_into_frame(b"\x00" * 3840)
+        assert len(mixed) == 3840
+
+        sine_440 = [math.sin(2.0 * math.pi * 440.0 * i / 8000.0) for i in range(1024)]
+        f0 = yin_detect_pitch(sine_440, sample_rate=8000.0)
+        assert f0 is not None and 430.0 <= f0 <= 450.0
+
+        als = ALSCollaborativeFilter(factors=4)
+        als.record_interaction(1, "t1", 1.0, {"title": "T1"})
+        als.record_interaction(1, "t2", 1.0, {"title": "T2"})
+        als.record_interaction(2, "t2", 1.0, {"title": "T2"})
+        rmse = als.fit(iterations=4)
+        assert rmse >= 0.0
+
+        # 5. Pillow true RGB dominant color extraction on solid-red PNG
+        from PIL import Image
+        buf = io.BytesIO()
+        Image.new("RGB", (32, 32), (220, 40, 40)).save(buf, format="PNG")
+        r, g, b = _extract_dominant_color(buf.getvalue(), "image/png")
+        assert r > 180 and g < 80 and b < 80
+
+        # 6. lxml-backed RSS parsing (malformed-tolerant + XXE-safe)
+        rss = b"<rss><channel><title>Show</title><item><title>Ep1</title><enclosure url='https://cdn.example.com/a.mp3'/></item></channel></rss>"
+        show = parse_podcast_xml(rss)
+        assert show is not None and show.title == "Show" and len(show.episodes) == 1
+
+        # 7. AES-256-GCM .mbotpkg v3 round-trip & tamper rejection
+        pkg = export_mbotpkg({"guild_id": 7, "ok": True}, passphrase="aes-gcm-test-password")
+        ok, data, _ = import_mbotpkg(pkg, passphrase="aes-gcm-test-password")
+        assert ok is True and data == {"guild_id": 7, "ok": True}
+        ok_bad, _, _ = import_mbotpkg(pkg, passphrase="wrong-password")
+        assert ok_bad is False
+
+        # 8. Multi-slot dashboard HTML cache + WDRR fair round + MultiZone zone cap
+        h_a = render_dashboard_html(port=8080, api_secret="s1")
+        h_b = render_dashboard_html(port=8080, api_secret="")
+        assert h_a != h_b and render_dashboard_html(port=8080, api_secret="s1") is h_a
+
+        wdrr = WDRRScheduler(default_quantum_sec=240.0)
+        q_tracks = [
+            Track(title="Long", url="https://youtu.be/l", duration=600, requested_by_id=1),
+            Track(title="Short", url="https://youtu.be/s", duration=180, requested_by_id=2),
+        ]
+        assert wdrr.select_next_index(q_tracks) == 1  # User 2's 180s plays before User 1's 600s
+
+        mz = MultiZoneFanoutHub(max_zones=2)
+        mz.add_zone(1)
+        mz.add_zone(2)
+        mz.add_zone(3)
+        assert len(mz.zone_ids) == 2
+
 
 
 

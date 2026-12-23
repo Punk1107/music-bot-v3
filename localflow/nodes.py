@@ -525,9 +525,9 @@ async def execute_node(
         if op == "write":
             if dry_run:
                 return {"simulated": True, "filename": fname}, "out"
-            path = hub.file_node.write(guild_id, fname, params.get("content", input_data))
+            path = await asyncio.to_thread(hub.file_node.write, guild_id, fname, params.get("content", input_data))
             return {"path": path, "written": True}, "out"
-        return {"content": hub.file_node.read(guild_id, fname)}, "out"
+        return {"content": await asyncio.to_thread(hub.file_node.read, guild_id, fname)}, "out"
 
     # 8.38 Deterministic A/B Traffic Splitter
     if nt == "ABSplitter":

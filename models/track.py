@@ -61,7 +61,8 @@ class Track:
         }
 
     def to_json(self) -> str:
-        return json.dumps(self.to_dict(), ensure_ascii=False)
+        from core.fast_json import dumps_str
+        return dumps_str(self.to_dict())
 
     @classmethod
     def from_dict(cls, data: dict) -> "Track":
@@ -81,7 +82,8 @@ class Track:
     def from_json(cls, s: str | dict | Any) -> "Track":
         if isinstance(s, dict):
             return cls.from_dict(s)
-        return cls.from_dict(json.loads(s))
+        from core.fast_json import loads
+        return cls.from_dict(loads(s))
 
     # ── Helpers ───────────────────────────────────────────────────────────────
 

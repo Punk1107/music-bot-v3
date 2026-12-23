@@ -232,6 +232,15 @@ class YouTubeExtractor:
         # Perf-1: outer semaphore limiting concurrent playlist extraction jobs
         self._playlist_sem: asyncio.Semaphore | None = None
 
+        # Dedicated bounded thread pool so blocking yt-dlp never starves asyncio.to_thread / DNS
+        from concurrent.futures import ThreadPoolExecutor
+        self._executor: ThreadPoolExecutor = ThreadPoolExecutor(
+            max_workers=max(4, int(getattr(config, "EXTRACT_CONCURRENCY", 3)) + 2),
+            thread_name_prefix="ytdl",
+        )
+        # Singleflight map for stream-URL resolution (coalesces prefetch + playback)
+        self._inflight_stream: dict[str, asyncio.Future[tuple[Optional[str], Optional[dict]]]] = {}
+
     def _get_sem(self) -> asyncio.Semaphore:
         if self._extract_sem is None:
             self._extract_sem = asyncio.Semaphore(config.EXTRACT_CONCURRENCY)
@@ -598,25 +607,53 @@ class YouTubeExtractor:
 
         url  = self._clean_url(url)
         loop = asyncio.get_running_loop()
+        inflight = self._inflight_stream.get(url)
+        if inflight is not None and not inflight.done():
+            try:
+                s_url, s_hdrs = await asyncio.shield(inflight)
+                if s_url and track:
+                    track.stream_url_cache = s_url
+                    track.stream_url_expires = time.monotonic() + config.STREAM_URL_TTL
+                    if s_hdrs:
+                        track.http_headers = dict(s_hdrs)
+                return s_url
+            except Exception:
+                pass
+
+        fut: asyncio.Future[tuple[Optional[str], Optional[dict]]] = loop.create_future()
+        self._inflight_stream[url] = fut
         try:
             async with self._get_sem():
                 result = await asyncio.wait_for(
-                    loop.run_in_executor(None, self._run_ytdl, _STREAM_OPTS, url),
+                    loop.run_in_executor(self._executor, self._run_ytdl, _STREAM_OPTS, url),
                     timeout=config.YTDL_STREAM_TIMEOUT,
                 )
-        except asyncio.TimeoutError:
+        except asyncio.TimeoutError as exc:
             logger.error("get_stream_url timed out for '%s'", url[:60])
+            if not fut.done():
+                fut.set_exception(exc)
             raise
         except Exception as exc:
             logger.error("get_stream_url failed for '%s': %s", url[:60], exc)
+            if not fut.done():
+                fut.set_exception(exc)
             raise
+        finally:
+            if self._inflight_stream.get(url) is fut:
+                self._inflight_stream.pop(url, None)
 
         if not result:
+            if not fut.done():
+                fut.set_result((None, None))
             return None
         entry = (result.get("entries") or [result])[0]
         if not entry:
+            if not fut.done():
+                fut.set_result((None, None))
             return None
         stream_url, http_headers = self._extract_stream_info(entry)
+        if not fut.done():
+            fut.set_result((stream_url, http_headers))
         if stream_url and track:
             track.stream_url_cache = stream_url
             track.stream_url_expires = time.monotonic() + config.STREAM_URL_TTL
@@ -627,27 +664,12 @@ class YouTubeExtractor:
     async def prefetch_stream_url(self, track: Track) -> None:
         """
         Background prefetch — stores CDN URL on track.stream_url_cache.
+        Coalesces with concurrent get_stream_url() calls via _inflight_stream.
         Silently swallows all exceptions (non-fatal).
         """
         try:
-            url  = self._clean_url(track.url)
-            loop = asyncio.get_running_loop()
-            async with self._get_sem():
-                result = await asyncio.wait_for(
-                    loop.run_in_executor(None, self._run_ytdl, _STREAM_OPTS, url),
-                    timeout=config.YTDL_STREAM_TIMEOUT + 5,
-                )
-            if not result:
-                return
-            entry = (result.get("entries") or [result])[0]
-            if not entry:
-                return
-            stream_url, http_headers = self._extract_stream_info(entry)
-            if stream_url:
-                track.stream_url_cache   = stream_url
-                track.stream_url_expires = time.monotonic() + config.STREAM_URL_TTL
-                if http_headers:
-                    track.http_headers = http_headers
+            await self.get_stream_url(track.url, track)
+            if track.stream_url_cache:
                 logger.debug("Pre-fetched stream URL for '%s'", track.title[:50])
         except Exception as exc:
             logger.debug("Pre-fetch failed for '%s': %s", track.url[:60], exc)

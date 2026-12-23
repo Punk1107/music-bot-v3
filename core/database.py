@@ -714,6 +714,7 @@ class DatabaseManager:
             autocommit=False,
             cursorclass=aiomysql.DictCursor,
             connect_timeout=config.DB_CONNECT_TIMEOUT,
+            pool_recycle=300,
             init_command="SET SESSION time_zone = '+00:00'",
         )
 
@@ -732,6 +733,7 @@ class DatabaseManager:
                     autocommit=True,
                     cursorclass=aiomysql.DictCursor,
                     connect_timeout=config.DB_CONNECT_TIMEOUT,
+                    pool_recycle=300,
                     init_command="SET SESSION time_zone = '+00:00'",
                 )
                 logger.info("✅ MySQL Read-Replica Pool connected at %s:%d", config.DB_REPLICA_HOST, config.DB_REPLICA_PORT)
@@ -787,6 +789,8 @@ class DatabaseManager:
             await self._sqlite_conn.execute("PRAGMA journal_mode=WAL;")
             await self._sqlite_conn.execute("PRAGMA synchronous=NORMAL;")
             await self._sqlite_conn.execute("PRAGMA busy_timeout=5000;")
+            await self._sqlite_conn.execute("PRAGMA cache_size=-16000;")
+            await self._sqlite_conn.execute("PRAGMA temp_store=MEMORY;")
         await self._sqlite_conn.executescript(_SQLITE_SCHEMA_SQL)
         await self._sqlite_conn.commit()
         logger.info("SQLite engine initialised at %s (mode=%s)", self._db_path, self._migration_mode)
@@ -885,19 +889,20 @@ class DatabaseManager:
                 # Self-Healing Auto-Ping: only ping if connection has been idle > 30s
                 # (2006/2013 retry loop below already heals unexpectedly dropped sockets).
                 assert conn is not None
+                query_timeout = float(getattr(config, "DB_QUERY_TIMEOUT", 15.0))
                 now_mono = time.monotonic()
                 last_used = getattr(conn, "_mb_last_used", 0.0)
                 if not isinstance(last_used, (int, float)) or (now_mono - last_used > 30.0):
-                    await conn.ping(reconnect=True)
+                    await asyncio.wait_for(conn.ping(reconnect=True), timeout=query_timeout)
 
                 query_start = time.monotonic()
                 async with conn.cursor(aiomysql.DictCursor) as cur:
-                    result = await op(conn, cur)
+                    result = await asyncio.wait_for(op(conn, cur), timeout=query_timeout)
                 if not readonly:
-                    await conn.commit()
+                    await asyncio.wait_for(conn.commit(), timeout=query_timeout)
                 elif not (callable(getattr(conn, "get_autocommit", None)) and conn.get_autocommit() is True):
                     # End consistent read snapshot cleanly only when autocommit=False
-                    await conn.commit()
+                    await asyncio.wait_for(conn.commit(), timeout=query_timeout)
                 setattr(conn, "_mb_last_used", time.monotonic())
 
                 query_duration_ms = (time.monotonic() - query_start) * 1000.0
@@ -980,6 +985,12 @@ class DatabaseManager:
             conn = await aiosqlite.connect(self._db_path)
             conn.row_factory = aiosqlite.Row
             try:
+                if self._db_path != ":memory:":
+                    await conn.execute("PRAGMA journal_mode=WAL;")
+                    await conn.execute("PRAGMA synchronous=NORMAL;")
+                    await conn.execute("PRAGMA busy_timeout=5000;")
+                    await conn.execute("PRAGMA cache_size=-16000;")
+                    await conn.execute("PRAGMA temp_store=MEMORY;")
                 yield conn
             finally:
                 await conn.close()
@@ -4062,19 +4073,25 @@ class DatabaseManager:
 
     async def save_role_rbac(self, guild_id: int, role_id: int, allow_mask: int, deny_mask: int) -> None:
         """Persist 64-bit bitwise RBAC allow/deny masks for a Discord role."""
+        ensured = getattr(self, "_ensured_tables", None)
+        if ensured is None:
+            ensured = set()
+            self._ensured_tables = ensured
         if self.is_mysql_active:
             async def _op(conn: aiomysql.Connection, cur: aiomysql.DictCursor) -> None:
-                await cur.execute(
-                    """
-                    CREATE TABLE IF NOT EXISTS role_permissions (
-                        guild_id BIGINT NOT NULL,
-                        role_id BIGINT NOT NULL,
-                        allow_mask BIGINT UNSIGNED NOT NULL DEFAULT 0,
-                        deny_mask BIGINT UNSIGNED NOT NULL DEFAULT 0,
-                        PRIMARY KEY (guild_id, role_id)
-                    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
-                    """
-                )
+                if "mysql:role_permissions" not in ensured:
+                    await cur.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS role_permissions (
+                            guild_id BIGINT NOT NULL,
+                            role_id BIGINT NOT NULL,
+                            allow_mask BIGINT UNSIGNED NOT NULL DEFAULT 0,
+                            deny_mask BIGINT UNSIGNED NOT NULL DEFAULT 0,
+                            PRIMARY KEY (guild_id, role_id)
+                        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+                        """
+                    )
+                    ensured.add("mysql:role_permissions")
                 await cur.execute(
                     """
                     INSERT INTO role_permissions (guild_id, role_id, allow_mask, deny_mask)
@@ -4088,17 +4105,19 @@ class DatabaseManager:
                 return
 
         async with self._sqlite_connect() as conn:
-            await conn.execute(
-                """
-                CREATE TABLE IF NOT EXISTS role_permissions (
-                    guild_id INTEGER NOT NULL,
-                    role_id INTEGER NOT NULL,
-                    allow_mask INTEGER NOT NULL DEFAULT 0,
-                    deny_mask INTEGER NOT NULL DEFAULT 0,
-                    PRIMARY KEY (guild_id, role_id)
+            if "sqlite:role_permissions" not in ensured:
+                await conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS role_permissions (
+                        guild_id INTEGER NOT NULL,
+                        role_id INTEGER NOT NULL,
+                        allow_mask INTEGER NOT NULL DEFAULT 0,
+                        deny_mask INTEGER NOT NULL DEFAULT 0,
+                        PRIMARY KEY (guild_id, role_id)
+                    )
+                    """
                 )
-                """
-            )
+                ensured.add("sqlite:role_permissions")
             await conn.execute(
                 """
                 INSERT INTO role_permissions (guild_id, role_id, allow_mask, deny_mask)
@@ -4136,25 +4155,31 @@ class DatabaseManager:
 
     async def append_audit_log(self, guild_id: int, record: Any) -> None:
         """Append an immutable Merkle-chained AuditRecord to `audit_logs`."""
+        ensured = getattr(self, "_ensured_tables", None)
+        if ensured is None:
+            ensured = set()
+            self._ensured_tables = ensured
         if self.is_mysql_active:
             async def _op(conn: aiomysql.Connection, cur: aiomysql.DictCursor) -> None:
-                await cur.execute(
-                    """
-                    CREATE TABLE IF NOT EXISTS audit_logs (
-                        id BIGINT AUTO_INCREMENT PRIMARY KEY,
-                        guild_id BIGINT NOT NULL,
-                        seq INT NOT NULL,
-                        timestamp VARCHAR(64) NOT NULL,
-                        actor_id BIGINT NOT NULL,
-                        action VARCHAR(64) NOT NULL,
-                        entity VARCHAR(128) NOT NULL,
-                        payload_json TEXT NOT NULL,
-                        prev_hash CHAR(64) NOT NULL,
-                        record_hash CHAR(64) NOT NULL,
-                        INDEX idx_audit_guild (guild_id, id)
-                    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
-                    """
-                )
+                if "mysql:audit_logs" not in ensured:
+                    await cur.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS audit_logs (
+                            id BIGINT AUTO_INCREMENT PRIMARY KEY,
+                            guild_id BIGINT NOT NULL,
+                            seq INT NOT NULL,
+                            timestamp VARCHAR(64) NOT NULL,
+                            actor_id BIGINT NOT NULL,
+                            action VARCHAR(64) NOT NULL,
+                            entity VARCHAR(128) NOT NULL,
+                            payload_json TEXT NOT NULL,
+                            prev_hash CHAR(64) NOT NULL,
+                            record_hash CHAR(64) NOT NULL,
+                            INDEX idx_audit_guild (guild_id, id)
+                        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+                        """
+                    )
+                    ensured.add("mysql:audit_logs")
                 await cur.execute(
                     """
                     INSERT INTO audit_logs (guild_id, seq, timestamp, actor_id, action, entity, payload_json, prev_hash, record_hash)
@@ -4171,22 +4196,24 @@ class DatabaseManager:
                 return
 
         async with self._sqlite_connect() as conn:
-            await conn.execute(
-                """
-                CREATE TABLE IF NOT EXISTS audit_logs (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    guild_id INTEGER NOT NULL,
-                    seq INTEGER NOT NULL,
-                    timestamp TEXT NOT NULL,
-                    actor_id INTEGER NOT NULL,
-                    action TEXT NOT NULL,
-                    entity TEXT NOT NULL,
-                    payload_json TEXT NOT NULL,
-                    prev_hash TEXT NOT NULL,
-                    record_hash TEXT NOT NULL
+            if "sqlite:audit_logs" not in ensured:
+                await conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS audit_logs (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        guild_id INTEGER NOT NULL,
+                        seq INTEGER NOT NULL,
+                        timestamp TEXT NOT NULL,
+                        actor_id INTEGER NOT NULL,
+                        action TEXT NOT NULL,
+                        entity TEXT NOT NULL,
+                        payload_json TEXT NOT NULL,
+                        prev_hash TEXT NOT NULL,
+                        record_hash TEXT NOT NULL
+                    )
+                    """
                 )
-                """
-            )
+                ensured.add("sqlite:audit_logs")
             await conn.execute(
                 """
                 INSERT INTO audit_logs (guild_id, seq, timestamp, actor_id, action, entity, payload_json, prev_hash, record_hash)
@@ -4248,22 +4275,28 @@ class DatabaseManager:
         duration_sec: int,
     ) -> None:
         """Save 15-second position checkpoint for long-form podcasts/audiobooks (> 15 min)."""
+        ensured = getattr(self, "_ensured_tables", None)
+        if ensured is None:
+            ensured = set()
+            self._ensured_tables = ensured
         if self.is_mysql_active:
             async def _op(conn: aiomysql.Connection, cur: aiomysql.DictCursor) -> None:
-                await cur.execute(
-                    """
-                    CREATE TABLE IF NOT EXISTS longform_checkpoints (
-                        guild_id BIGINT NOT NULL,
-                        user_id BIGINT NOT NULL,
-                        track_url VARCHAR(512) NOT NULL,
-                        title VARCHAR(255) NOT NULL,
-                        position_sec INT NOT NULL DEFAULT 0,
-                        duration_sec INT NOT NULL DEFAULT 0,
-                        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-                        PRIMARY KEY (guild_id, user_id, track_url)
-                    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
-                    """
-                )
+                if "mysql:longform_checkpoints" not in ensured:
+                    await cur.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS longform_checkpoints (
+                            guild_id BIGINT NOT NULL,
+                            user_id BIGINT NOT NULL,
+                            track_url VARCHAR(512) NOT NULL,
+                            title VARCHAR(255) NOT NULL,
+                            position_sec INT NOT NULL DEFAULT 0,
+                            duration_sec INT NOT NULL DEFAULT 0,
+                            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+                            PRIMARY KEY (guild_id, user_id, track_url)
+                        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+                        """
+                    )
+                    ensured.add("mysql:longform_checkpoints")
                 await cur.execute(
                     """
                     INSERT INTO longform_checkpoints (guild_id, user_id, track_url, title, position_sec, duration_sec)
@@ -4280,20 +4313,22 @@ class DatabaseManager:
                 return
 
         async with self._sqlite_connect() as conn:
-            await conn.execute(
-                """
-                CREATE TABLE IF NOT EXISTS longform_checkpoints (
-                    guild_id INTEGER NOT NULL,
-                    user_id INTEGER NOT NULL,
-                    track_url TEXT NOT NULL,
-                    title TEXT NOT NULL,
-                    position_sec INTEGER NOT NULL DEFAULT 0,
-                    duration_sec INTEGER NOT NULL DEFAULT 0,
-                    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                    PRIMARY KEY (guild_id, user_id, track_url)
+            if "sqlite:longform_checkpoints" not in ensured:
+                await conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS longform_checkpoints (
+                        guild_id INTEGER NOT NULL,
+                        user_id INTEGER NOT NULL,
+                        track_url TEXT NOT NULL,
+                        title TEXT NOT NULL,
+                        position_sec INTEGER NOT NULL DEFAULT 0,
+                        duration_sec INTEGER NOT NULL DEFAULT 0,
+                        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                        PRIMARY KEY (guild_id, user_id, track_url)
+                    )
+                    """
                 )
-                """
-            )
+                ensured.add("sqlite:longform_checkpoints")
             await conn.execute(
                 """
                 INSERT INTO longform_checkpoints (guild_id, user_id, track_url, title, position_sec, duration_sec, updated_at)

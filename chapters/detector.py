@@ -165,8 +165,9 @@ _CHAPTER_OPTS: dict = {
 def _fetch_chapter_metadata(video_url: str) -> dict:
     """Synchronous yt-dlp call — run via run_in_executor."""
     try:
+        import copy
         ydl_cls: Any = yt_dlp.YoutubeDL
-        with ydl_cls(_CHAPTER_OPTS) as ydl:
+        with ydl_cls(copy.deepcopy(_CHAPTER_OPTS)) as ydl:
             info = ydl.extract_info(video_url, download=False)
             if not info:
                 return {}
@@ -190,9 +191,11 @@ class ChapterDetector:
     """
 
     def __init__(self, cache_ttl: float = 900.0, max_cache: int = 50) -> None:
-        self._cache: dict[str, tuple[list[Chapter], float]] = {}
+        from collections import OrderedDict
+        self._cache: OrderedDict[str, tuple[list[Chapter], float]] = OrderedDict()
         self._cache_ttl: float = cache_ttl
         self._max_cache: int = max_cache
+        self._inflight: dict[str, asyncio.Future[list[Chapter]]] = {}
 
     async def get_chapters(
         self,
@@ -208,47 +211,63 @@ class ChapterDetector:
         if video_url in self._cache:
             chapters, ts = self._cache[video_url]
             if now - ts < self._cache_ttl:
+                self._cache.move_to_end(video_url)
                 logger.debug("Chapters cache HIT for %s", video_url[:80])
                 return chapters
+            self._cache.pop(video_url, None)
+
+        existing = self._inflight.get(video_url)
+        if existing is not None and not existing.done():
+            try:
+                return await asyncio.shield(existing)
+            except Exception:
+                return []
 
         loop = asyncio.get_running_loop()
+        fut: asyncio.Future[list[Chapter]] = loop.create_future()
+        self._inflight[video_url] = fut
 
         try:
-            meta = await asyncio.wait_for(
-                loop.run_in_executor(None, _fetch_chapter_metadata, video_url),
-                timeout=20.0,
-            )
-        except (asyncio.TimeoutError, Exception) as exc:
-            logger.warning("Chapter metadata fetch timed out or failed for %s: %s", video_url[:80], exc)
-            return []
+            try:
+                meta = await asyncio.wait_for(
+                    loop.run_in_executor(None, _fetch_chapter_metadata, video_url),
+                    timeout=20.0,
+                )
+            except (asyncio.TimeoutError, Exception) as exc:
+                logger.warning("Chapter metadata fetch timed out or failed for %s: %s", video_url[:80], exc)
+                if not fut.done():
+                    fut.set_result([])
+                return []
 
-        if not meta:
-            return []
+            if not meta:
+                if not fut.done():
+                    fut.set_result([])
+                return []
 
-        duration = float(meta.get("duration") or fallback_duration or 0)
+            duration = float(meta.get("duration") or fallback_duration or 0)
 
-        # 1. Try structured chapters from metadata
-        chapters = _chapters_from_metadata(meta, duration)
-        if chapters:
-            logger.info("Found %d structured chapters for %s", len(chapters), video_url[:60])
-        else:
-            # 2. Fallback: scan description
-            chapters = _chapters_from_description(meta.get("description", ""), duration)
+            # 1. Try structured chapters from metadata
+            chapters = _chapters_from_metadata(meta, duration)
             if chapters:
-                logger.info("Found %d description-parsed chapters for %s", len(chapters), video_url[:60])
+                logger.info("Found %d structured chapters for %s", len(chapters), video_url[:60])
             else:
-                logger.info("No chapters found for %s", video_url[:60])
+                # 2. Fallback: scan description
+                chapters = _chapters_from_description(meta.get("description", ""), duration)
+                if chapters:
+                    logger.info("Found %d description-parsed chapters for %s", len(chapters), video_url[:60])
+                else:
+                    logger.info("No chapters found for %s", video_url[:60])
 
-        # Cache result
-        if len(self._cache) >= self._max_cache:
-            expired = [k for k, (_, ts) in self._cache.items() if now - ts >= self._cache_ttl]
-            for k in expired:
-                self._cache.pop(k, None)
+            # Cache result (O(1) true LRU)
             if len(self._cache) >= self._max_cache:
-                self._cache.pop(next(iter(self._cache)), None)
-
-        self._cache[video_url] = (chapters, now)
-        return chapters
+                self._cache.popitem(last=False)
+            self._cache[video_url] = (chapters, time.monotonic())
+            if not fut.done():
+                fut.set_result(chapters)
+            return chapters
+        finally:
+            if self._inflight.get(video_url) is fut:
+                self._inflight.pop(video_url, None)
 
 
 # ── Gen 6.0 Feature 6.4: Automatic Silence-Based Chapter Segmentation ────────

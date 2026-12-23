@@ -28,6 +28,11 @@ from typing import Optional, Sequence
 
 from dsp.math_ops import fft_radix2
 
+try:
+    import numpy as _np  # type: ignore[import-not-found]
+except ImportError:
+    _np = None  # type: ignore[assignment]
+
 logger = logging.getLogger(__name__)
 
 # ── PCM Helpers ───────────────────────────────────────────────────────────────
@@ -37,6 +42,8 @@ def pcm_bytes_to_floats(pcm_s16_mono: bytes) -> list[float]:
     usable = (len(pcm_s16_mono) // 2) * 2
     if usable < 2:
         return []
+    if _np is not None:
+        return (_np.frombuffer(pcm_s16_mono[:usable], dtype="<i2").astype(_np.float32) * (1.0 / 32768.0)).tolist()
     arr = array.array("h")
     arr.frombytes(pcm_s16_mono[:usable])
     inv = 1.0 / 32768.0
@@ -58,6 +65,12 @@ def _frame_magnitude_spectra(
     n = len(samples)
     if n < frame_size:
         return []
+    if _np is not None:
+        x = _np.asarray(samples, dtype=_np.float32)
+        win = _np.hanning(frame_size).astype(_np.float32)
+        frames = _np.lib.stride_tricks.sliding_window_view(x, frame_size)[::hop_size]
+        mags = _np.abs(_np.fft.rfft(frames * win, axis=1))
+        return mags.tolist()
     win = _hann_window(frame_size)
     half = frame_size // 2
     spectra: list[list[float]] = []

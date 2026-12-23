@@ -167,8 +167,13 @@ class NetworkDataQuota:
     used_bytes: int = 0
     month_key: str = field(default_factory=lambda: datetime.now(timezone.utc).strftime("%Y-%m"))
     throttle_ratio: float = 0.85
+    _last_roll_check: float = field(default=0.0, repr=False)
 
     def _roll_month_if_needed(self) -> None:
+        now_m = time.monotonic()
+        if (now_m - self._last_roll_check) < 60.0 and self._last_roll_check > 0.0:
+            return
+        self._last_roll_check = now_m
         cur = datetime.now(timezone.utc).strftime("%Y-%m")
         if cur != self.month_key:
             self.month_key = cur
@@ -239,16 +244,20 @@ class WDRRScheduler:
             pos = user_order.index(self._last_user_id)
             user_order = user_order[pos + 1 :] + user_order[: pos + 1]
 
-        # Run WDRR rounds until at least one user accumulates enough deficit D_u >= duration
+        # Run WDRR rounds: credit every active user once per round to avoid mid-round bias
         for _round in range(25):
             for uid in user_order:
-                q_u = self.default_quantum_sec * self._weights[uid]
-                self._deficits[uid] += q_u
+                self._deficits[uid] += self.default_quantum_sec * self._weights[uid]
+            for uid in user_order:
                 head_idx = user_tracks[uid][0]
                 dur = float(getattr(queue[head_idx], "duration", 0) or 180.0)
                 if dur <= self._deficits[uid]:
                     self._deficits[uid] -= dur
                     self._last_user_id = uid
+                    if len(self._deficits) > 1024:
+                        for stale_u in list(self._deficits.keys())[:256]:
+                            if stale_u not in user_tracks:
+                                self._deficits.pop(stale_u, None)
                     return head_idx
 
         # Safety fallback for ultra-long (>100 min) tracks — deduct duration & cap inflated deficits

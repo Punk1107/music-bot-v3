@@ -9,21 +9,20 @@ offline execution while allowing clean, modular file separation.
 from __future__ import annotations
 
 import json
+import time
 from pathlib import Path
-from typing import Optional
 
-
-_TEMPLATE_CACHE_KEY: Optional[tuple] = None
-_TEMPLATE_CACHE_HTML: str = ""
+# Multi-slot cache keyed by (port, api_secret) -> (html, mtimes, last_stat_ts)
+_TEMPLATE_CACHE: dict[tuple[int, str], tuple[str, tuple[int, ...], float]] = {}
+_STAT_COOLDOWN_SEC = 5.0
 
 
 def render_dashboard_html(port: int = 8080, api_secret: str = "") -> str:
     """
     Render dashboard HTML.
     Loads templates/index.html and inlines static CSS and JS for 100% self-contained offline delivery.
-    Caches the assembled HTML keyed by asset mtimes + (port, api_secret).
+    Uses a multi-slot cache keyed by (port, api_secret) with a 5s mtime-stat cooldown.
     """
-    global _TEMPLATE_CACHE_KEY, _TEMPLATE_CACHE_HTML
     base_dir = Path(__file__).parent
     index_path = base_dir / "templates" / "index.html"
     css_path = base_dir / "static" / "css" / "dashboard.css"
@@ -34,11 +33,17 @@ def render_dashboard_html(port: int = 8080, api_secret: str = "") -> str:
     v3_studio_path = base_dir / "static" / "js" / "studio_v3.js"
     lf_path = base_dir / "static" / "js" / "localflow_editor.js"
 
+    slot_key = (int(port), str(api_secret))
+    now = time.monotonic()
+    cached = _TEMPLATE_CACHE.get(slot_key)
+    if cached is not None and (now - cached[2]) < _STAT_COOLDOWN_SEC:
+        return cached[0]
+
     asset_paths = (index_path, css_path, vis_path, eq_path, app_path, v3_vis_path, v3_studio_path, lf_path)
     mtimes = tuple(p.stat().st_mtime_ns if p.exists() else 0 for p in asset_paths)
-    cache_key = (int(port), str(api_secret), mtimes)
-    if _TEMPLATE_CACHE_KEY == cache_key and _TEMPLATE_CACHE_HTML:
-        return _TEMPLATE_CACHE_HTML
+    if cached is not None and cached[1] == mtimes:
+        _TEMPLATE_CACHE[slot_key] = (cached[0], mtimes, now)
+        return cached[0]
 
     html = index_path.read_text(encoding="utf-8")
     css = css_path.read_text(encoding="utf-8") if css_path.exists() else ""
@@ -84,6 +89,7 @@ def render_dashboard_html(port: int = 8080, api_secret: str = "") -> str:
         html = html.replace('<script src="../static/js/app.js"></script>', bundle_js)
         html = html.replace('<script src="/static/js/app.js"></script>', bundle_js)
 
-    _TEMPLATE_CACHE_KEY = cache_key
-    _TEMPLATE_CACHE_HTML = html
+    if len(_TEMPLATE_CACHE) >= 16:
+        _TEMPLATE_CACHE.pop(next(iter(_TEMPLATE_CACHE)), None)
+    _TEMPLATE_CACHE[slot_key] = (html, mtimes, now)
     return html

@@ -244,6 +244,9 @@ def _load_thresholds() -> tuple[float, float, float]:
         return float(_LEVEL_LIGHT_MB), float(_LEVEL_MODERATE_MB), float(_LEVEL_AGGRESSIVE_MB)
 
 
+_CACHED_PSUTIL_PROC: Optional[Any] = None
+
+
 async def check_memory_pressure() -> dict:
     """
     Check the bot's own process RSS and apply cache eviction if thresholds are exceeded.
@@ -259,14 +262,20 @@ async def check_memory_pressure() -> dict:
 
     Safe to call when psutil is not installed (returns level=0, no action).
     """
-    global _last_action_level
+    global _last_action_level, _CACHED_PSUTIL_PROC
 
     psutil = _try_import_psutil()
     if psutil:
-        # ── Measure bot process RSS via psutil ───────────────────────────────
+        # ── Measure bot process RSS via psutil (cached Process handle in prod) ─
         try:
-            proc    = psutil.Process(_os.getpid())
-            rss_mb  = proc.memory_info().rss / (1024 * 1024)
+            proc_cls = getattr(psutil, "Process", None)
+            if isinstance(proc_cls, type):
+                if _CACHED_PSUTIL_PROC is None or not isinstance(_CACHED_PSUTIL_PROC, proc_cls):
+                    _CACHED_PSUTIL_PROC = proc_cls(_os.getpid())
+                proc = _CACHED_PSUTIL_PROC
+            else:
+                proc = psutil.Process(_os.getpid())
+            rss_mb = proc.memory_info().rss / (1024 * 1024)
         except Exception:
             rss_mb = 0.0
 

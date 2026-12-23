@@ -18,6 +18,11 @@ import threading
 from collections import deque
 from typing import Optional, Sequence
 
+try:
+    import numpy as _np  # type: ignore[import-not-found]
+except ImportError:
+    _np = None  # type: ignore[assignment]
+
 PCM_SAMPLE_RATE = 48000
 PCM_CHANNELS = 2
 PCM_FRAME_BYTES = 3840  # 20 ms at 48 kHz, 16-bit stereo
@@ -179,6 +184,11 @@ class SoundboardOverlayQueue:
         usable = (usable // 2) * 2
         if usable < 2:
             return main_pcm
+        if _np is not None:
+            a_m = _np.frombuffer(main_pcm[:usable], dtype="<i2").astype(_np.int32)
+            a_s = _np.frombuffer(sfx_chunk[:usable], dtype="<i2").astype(_np.int32)
+            mixed_bytes = _np.clip(a_m + a_s, -32768, 32767).astype("<i2").tobytes()
+            return mixed_bytes + (main_pcm[usable:] if usable < len(main_pcm) else b"")
         a_main = array.array("h")
         a_sfx = array.array("h")
         a_main.frombytes(main_pcm[:usable])
@@ -310,20 +320,38 @@ def yin_detect_pitch(
         return None
 
     w = n - tau_max
-    diff = [0.0] * (tau_max + 1)
-    for tau in range(1, tau_max + 1):
-        acc = 0.0
-        for j in range(w):
-            d = samples[j] - samples[j + tau]
-            acc += d * d
-        diff[tau] = acc
+    if _np is not None:
+        # FFT-accelerated YIN difference function: d(τ) = E_0 + E_τ - 2·autocorr(τ)
+        x = _np.asarray(samples, dtype=_np.float64)
+        cs = _np.concatenate(([0.0], _np.cumsum(x * x)))
+        e0 = cs[w]
+        taus = _np.arange(1, tau_max + 1)
+        e_tau = cs[taus + w] - cs[taus]
+        fft_len = 1 << (n + w - 1).bit_length()
+        fx = _np.fft.rfft(x[:w], n=fft_len)
+        fy = _np.fft.rfft(x, n=fft_len)
+        ac = _np.fft.irfft(_np.conj(fx) * fy, n=fft_len)[1 : tau_max + 1]
+        diff_np = _np.maximum(0.0, e0 + e_tau - 2.0 * ac)
+        cum = _np.cumsum(diff_np)
+        cmnd_np = _np.ones(tau_max + 1, dtype=_np.float64)
+        mask = cum > 1e-12
+        cmnd_np[1:][mask] = (diff_np[mask] * taus[mask]) / cum[mask]
+        cmnd = cmnd_np.tolist()
+    else:
+        diff = [0.0] * (tau_max + 1)
+        for tau in range(1, tau_max + 1):
+            acc = 0.0
+            for j in range(w):
+                d = samples[j] - samples[j + tau]
+                acc += d * d
+            diff[tau] = acc
 
-    # Cumulative mean normalized difference function d'_t(τ)
-    cmnd = [1.0] * (tau_max + 1)
-    running_sum = 0.0
-    for tau in range(1, tau_max + 1):
-        running_sum += diff[tau]
-        cmnd[tau] = (diff[tau] * tau / running_sum) if running_sum > 1e-12 else 1.0
+        # Cumulative mean normalized difference function d'_t(τ)
+        cmnd = [1.0] * (tau_max + 1)
+        running_sum = 0.0
+        for tau in range(1, tau_max + 1):
+            running_sum += diff[tau]
+            cmnd[tau] = (diff[tau] * tau / running_sum) if running_sum > 1e-12 else 1.0
 
     # Absolute threshold dip search
     best_tau = -1

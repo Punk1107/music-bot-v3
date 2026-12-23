@@ -5,6 +5,7 @@ scheduler/service.py — Business logic and runner for Server Music Scheduler & 
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timezone
 import logging
 import re
@@ -123,27 +124,33 @@ class MusicSchedulerService:
             return []
 
         executed_ids: list[int] = []
-        for task_dict in claimed:
-            task = ScheduledTask.from_dict(task_dict)
-            try:
-                await self._execute_task(task)
-                executed_ids.append(task.id)
-            except Exception as exc:
-                logger.error("Failed executing scheduled task #%d in guild %d: %s", task.id, task.guild_id, exc)
-            finally:
-                # Release worker lock
-                try:
-                    await self.bot.db.release_scheduled_task_lock(task.id)
-                except Exception:
-                    pass
+        run_sem = asyncio.Semaphore(5)
 
-                # If repeat_mode is once and execution succeeded, delete task
-                if task.days_of_week == "once" and task.id in executed_ids:
+        async def _run_one(task_dict: dict) -> None:
+            task = ScheduledTask.from_dict(task_dict)
+            async with run_sem:
+                succeeded = False
+                try:
+                    await self._execute_task(task)
+                    executed_ids.append(task.id)
+                    succeeded = True
+                except Exception as exc:
+                    logger.error("Failed executing scheduled task #%d in guild %d: %s", task.id, task.guild_id, exc)
+                finally:
+                    # Release worker lock
                     try:
-                        await self.bot.db.delete_scheduled_task(task.guild_id, task.id)
+                        await self.bot.db.release_scheduled_task_lock(task.id)
                     except Exception:
                         pass
 
+                    # If repeat_mode is once and execution succeeded, delete task
+                    if task.days_of_week == "once" and succeeded:
+                        try:
+                            await self.bot.db.delete_scheduled_task(task.guild_id, task.id)
+                        except Exception:
+                            pass
+
+        await asyncio.gather(*(_run_one(td) for td in claimed), return_exceptions=True)
         return executed_ids
 
     async def _execute_task(self, task: ScheduledTask) -> None:
